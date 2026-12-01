@@ -1,5 +1,6 @@
 {
   "name": "headroom",
+  "displayName": "Headroom Quota",
   "version": "0.2.26",
   "description": "Check how much of each AI subscription is left before Claude starts a job, using the Headroom command.",
   "author": {

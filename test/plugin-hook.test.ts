@@ -70,6 +70,7 @@ describe("plugin and registry versions", () => {
     ].map(async (path) => JSON.parse(await readFile(join(root, path), "utf8"))));
     expect(plugin.version).toBe(pkg.version);
     expect(directoryPlugin.version).toBe(pkg.version);
+    expect(directoryPlugin.displayName).toBe(plugin.displayName); // the directory refuses a name another listing has
     expect(marketplace.plugins[0].version).toBe(pkg.version);
     expect(server.version).toBe(pkg.version);
     expect(server.packages[0].version).toBe(pkg.version);
