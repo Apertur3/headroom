@@ -1,5 +1,5 @@
 {
-  "name": "headroom",
+  "name": "headroom-quota",
   "displayName": "Headroom Quota",
   "version": "0.2.24",
   "description": "Check subscription limits before work, with MCP tools, a quota line and the Headroom skill.",

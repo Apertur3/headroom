@@ -6,7 +6,7 @@
   },
   "plugins": [
     {
-      "name": "headroom",
+      "name": "headroom-quota",
       "source": "./",
       "description": "Check subscription limits before work, with MCP tools, a quota line and the Headroom skill.",
       "version": "0.2.24",
