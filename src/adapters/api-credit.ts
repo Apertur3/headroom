@@ -54,7 +54,7 @@ function parseGrant(text: string): Grant {
     return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true };
   });
   // One file listed twice would count its charges twice.
-  if (new Set(logs.map((log) => log.path)).size !== logs.length || new Set(logs.map((log) => log.name)).size !== logs.length) throw new CreditFileError("each spend log needs its own name and its own file");
+  if (new Set(logs.map((log) => log.path)).size !== logs.length) throw new CreditFileError("each spend log needs its own file");
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
 

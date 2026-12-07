@@ -74,7 +74,10 @@ describe("api credit adapter", () => {
     await set({ spend_log: join(dir, "a.tsv") });
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend_log was replaced by spend_logs: a list of {name, path}" });
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "a.tsv") }] });
-    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own name and its own file" });
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
+    await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
+    await set({ spend_logs: [{ name: "API: Batch", path: join(dir, "a.tsv") }, { name: "API/ Batch", path: join(dir, "b.tsv") }] }); // names that clean to the same text are fine
+    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(185.25);
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv"), share_usd: 99.5 }] });
     const [one] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(one!.metadata!.spend_split).toEqual([{ name: "a", spent_usd: 10.5, share_usd: 99.5 }]);
