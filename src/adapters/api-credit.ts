@@ -5,12 +5,13 @@
  *
  * File (`location` of the account):
  *   { "balance_usd": 199.99, "as_of": "<ISO instant>", "expires": "<ISO instant>",
- *     "grant_usd": 200, "spend_log": "~/path/costs.tsv" }
- * The log is tab-separated with a header holding `time` (local time) and
- * `cost_usd`. Spend made outside that log is invisible, so the balance is an
- * upper bound: "at least this much is left" is the honest reading. A configured
- * log that is missing or has an unreadable row fails the reading instead of
- * quietly handing spent dollars back. */
+ *     "grant_usd": 200, "spend_logs": [{ "name": "one", "path": "~/costs.tsv", "share_usd": 100, "optional": true }] }
+ * Each log is tab-separated with a header holding `time` (local time) and
+ * `cost_usd`; several logs share one grant and are shown as a split. Spend made
+ * outside the logs is invisible, so the balance is an upper bound: "at least this
+ * much is left" is the honest reading. A log that is missing or has an unreadable
+ * row fails the reading instead of quietly handing spent dollars back, except a
+ * log marked `optional` that does not exist yet (once it exists it must read). */
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
@@ -23,7 +24,8 @@ const GRANT_MAX_BYTES = 64 * 1024;
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 const HOUR_MS = 3_600_000;
 
-interface Grant { balance: number; asOf: number; expires: string; limit: number; spendLog?: string }
+interface SpendLog { name: string; path: string; share?: number; optional: boolean }
+interface Grant { balance: number; asOf: number; expires: string; limit: number; logs: SpendLog[] }
 
 /** A fixed message per failure: a bad file is never quoted back, because the
  * reason is stored and shown. */
@@ -43,8 +45,14 @@ function parseGrant(text: string): Grant {
   const instant = (key: string): string => { try { return parseCreditExpiry(String(value[key])); } catch { throw new CreditFileError(`${key} must be a real date: YYYY-MM-DD or an ISO instant`); } };
   const balance = number("balance_usd");
   const limit = value.grant_usd === undefined ? balance : number("grant_usd");
-  if (value.spend_log !== undefined && (typeof value.spend_log !== "string" || !value.spend_log)) throw new CreditFileError("spend_log must be a file path");
-  return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), ...(typeof value.spend_log === "string" ? { spendLog: expandHome(value.spend_log) } : {}) };
+  const raw = value.spend_logs === undefined ? [] : value.spend_logs;
+  if (!Array.isArray(raw)) throw new CreditFileError("spend_logs must be a list");
+  const logs = raw.map((entry: unknown): SpendLog => {
+    const item = entry as Record<string, unknown> | null;
+    if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
+    return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true };
+  });
+  return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
 
 /** The instant a zone-less "YYYY-MM-DD HH:MM:SS" local timestamp means; NaN for anything else, including a
@@ -95,10 +103,15 @@ async function safeRead(path: string, maxBytes: number, what: string): Promise<s
 export async function observeApiCredit(account: ProviderAccount, now = new Date()): Promise<Observation[]> {
   try {
     const grant = parseGrant(await safeRead(account.location, GRANT_MAX_BYTES, "balance file"));
-    const spent = grant.spendLog ? loggedSpend(await safeRead(grant.spendLog, LOG_MAX_BYTES, "spend log"), grant.asOf) : 0;
+    const split = [];
+    for (const log of grant.logs) {
+      const text = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
+      split.push({ name: log.name, spent_usd: text === undefined ? 0 : loggedSpend(text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
+    }
+    const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
     const remaining = Math.max(0, Math.round((grant.balance - spent) * 100) / 100);
     const at = now.toISOString();
-    return [{ principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1" }];
+    return [{ principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1", ...(split.length > 1 ? { metadata: { spend_split: split } } : {}) }];
   } catch (error: unknown) {
     return [failed(account, error instanceof CreditFileError ? error.message : "API credit reading failed", now)];
   }

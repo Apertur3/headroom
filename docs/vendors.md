@@ -564,12 +564,17 @@ adapter = "native-ts"
   "as_of": "2026-12-07T19:00:00Z",
   "expires": "2027-01-01T18:36:00Z",
   "grant_usd": 200,
-  "spend_log": "~/costs/api-spend.tsv"
+  "spend_logs": [
+    { "name": "scribe", "path": "~/costs/scribe.tsv", "share_usd": 100 },
+    { "name": "modinus", "path": "~/costs/modinus.tsv", "share_usd": 100, "optional": true }
+  ]
 }
 ```
 
-`spend_log` is optional: a tab-separated file with a header holding `time` (local time) and `cost_usd`.
-Every row dated after `as_of` is subtracted. A log that is missing, or has a row Headroom cannot read, fails the reading
+`spend_logs` is optional: one or more tab-separated files, each with a header holding `time` (local time) and
+`cost_usd`, for a grant that several tools share. Every row dated after `as_of` is subtracted, and status shows the
+split (`spent: scribe $10.50 of $100, modinus $4.25 of $100`). A log marked `optional` that does not exist yet counts
+as $0; once it exists it must read. A log that is missing, or has a row Headroom cannot read, fails the reading
 (`headroom doctor` says why) instead of handing spent dollars back. Spend that is not in the log is invisible, so status reads
 `up to $189.49 credit left (expires Jan 1)`: the true balance can only be lower. After the expiry date
 it reads `expired`; Headroom never assumes the next grant arrived, so write a new reading when it does.

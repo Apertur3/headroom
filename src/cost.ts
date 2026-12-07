@@ -153,10 +153,11 @@ export function isMoneyCredit(observation: Pick<Observation, "quantity"> | undef
 
 /** "up to $189.49 credit left (expires Jan 1)", or "expired" once past. The balance is an
  * upper bound: spend that no log recorded is invisible. Fixed English UTC day, like the rest. */
-export function moneyCreditText(observation: Pick<Observation, "quantity" | "resets_at">, now = new Date()): string {
+export function moneyCreditText(observation: Pick<Observation, "quantity" | "resets_at" | "metadata">, now = new Date()): string {
   const left = `$${Math.max(0, observation.quantity?.remaining ?? 0).toFixed(2)}`;
   const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
   const day = date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(date) : undefined;
   if (creditsLapsed(observation, now)) return `${left} credit expired${day ? ` ${day}` : ""}`;
-  return `up to ${left} credit left${day ? ` (expires ${day})` : ""}`;
+  const split = (observation.metadata?.spend_split ?? []).map((item) => `${item.name} $${item.spent_usd.toFixed(2)}${item.share_usd === undefined ? "" : ` of $${item.share_usd.toFixed(0)}`}`);
+  return `up to ${left} credit left${day ? ` (expires ${day})` : ""}${split.length ? `; spent: ${split.join(", ")}` : ""}`;
 }

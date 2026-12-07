@@ -102,6 +102,8 @@ export interface Observation {
   metadata?: {
     plan?: string | null;
     free_resets_available?: number | null;
+    /** API-credit account: spend per cost log (a shared grant), in dollars. */
+    spend_split?: { name: string; spent_usd: number; share_usd?: number }[];
     /** Local-pool facts. They deliberately contain no credentials or prompts. */
     state?: "UP" | "BUSY" | "DOWN";
     model_ids?: string[];

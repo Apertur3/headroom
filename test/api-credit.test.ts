@@ -19,7 +19,7 @@ async function setup(grant: Record<string, unknown>, log?: string): Promise<{ ac
   const dir = await mkdtemp(join(tmpdir(), "api-credit-"));
   temporary.push(dir);
   if (log !== undefined) await writeFile(join(dir, "costs.tsv"), log);
-  await writeFile(join(dir, "grant.json"), JSON.stringify({ balance_usd: 199.99, as_of: "2026-12-07T10:00:00Z", expires: "2027-01-01T18:36:00Z", grant_usd: 200, spend_log: join(dir, "costs.tsv"), ...grant }));
+  await writeFile(join(dir, "grant.json"), JSON.stringify({ balance_usd: 199.99, as_of: "2026-12-07T10:00:00Z", expires: "2027-01-01T18:36:00Z", grant_usd: 200, spend_logs: [{ name: "main", path: join(dir, "costs.tsv") }], ...grant }));
   return { account: { name: "anthropic-api", vendor: "anthropic-api", location: join(dir, "grant.json"), adapter: "native-ts" }, dir };
 }
 
@@ -33,7 +33,7 @@ describe("api credit adapter", () => {
   });
 
   it("with no log configured counts no spend, and never goes below zero", async () => {
-    const { account } = await setup({ balance_usd: 1, spend_log: undefined });
+    const { account } = await setup({ balance_usd: 1, spend_logs: undefined });
     expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(1);
     const spent = await setup({ balance_usd: 1, as_of: "2000-01-01T00:00:00Z" }, LOG);
     expect((await observeApiCredit(spent.account))[0]!.quantity!.remaining).toBe(0);
@@ -41,12 +41,30 @@ describe("api credit adapter", () => {
 
   it("fails closed, with a fixed reason, when the log is gone or a row cannot be read", async () => {
     const gone = await setup({}); // spend_log is set but the file was never written
-    expect((await observeApiCredit(gone.account))[0]).toMatchObject({ freshness: "failed", quantity: null, reason: "spend log not found" });
+    expect((await observeApiCredit(gone.account))[0]).toMatchObject({ freshness: "failed", quantity: null, reason: "spend log main not found" });
     const bad = await setup({ as_of: "2000-01-01T00:00:00Z" }, "time\tcost_usd\n2026-12-07 12:30:00\t75oops\n");
     expect((await observeApiCredit(bad.account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
     const noColumns = await setup({}, "a\tb\n1\t2\n");
     expect((await observeApiCredit(noColumns.account))[0]).toMatchObject({ freshness: "failed" });
     expect(() => loggedSpend("time\n", 0)).toThrow(/cost_usd/);
+  });
+
+  it("sums two logs against a shared grant and shows the split; an optional log that does not exist yet counts nothing", async () => {
+    const { account, dir } = await setup({ as_of: "2000-01-01T00:00:00Z", spend_logs: undefined });
+    await writeFile(join(dir, "a.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
+    const set = async (logs: unknown[]) => writeFile(account.location, JSON.stringify({ balance_usd: 200, as_of: "2000-01-01T00:00:00Z", expires: "2027-01-01T18:36:00Z", spend_logs: logs }));
+    await set([{ name: "scribe", path: join(dir, "a.tsv"), share_usd: 100 }, { name: "modinus", path: join(dir, "b.tsv"), share_usd: 100 }]);
+    const [row] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
+    expect(row!.quantity!.remaining).toBe(185.25);
+    expect(formatMeters([row!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("up to $185.25 credit left (expires Jan 1); spent: scribe $10.50 of $100, modinus $4.25 of $100");
+    await set([{ name: "scribe", path: join(dir, "a.tsv"), share_usd: 100 }, { name: "modinus", path: join(dir, "missing.tsv"), share_usd: 100, optional: true }]);
+    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
+    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "missing.tsv") }]);
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log modinus not found" });
+    await writeFile(join(dir, "b.tsv"), "time\tcost_usd\nnot a time\t1\n");
+    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "b.tsv"), optional: true }]);
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
   });
 
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {
@@ -82,14 +100,14 @@ describe("api credit adapter", () => {
   });
 
   it("shows an upper bound while valid and expired after the date, in the status table", async () => {
-    const { account } = await setup({ spend_log: undefined });
+    const { account } = await setup({ spend_logs: undefined });
     const rows = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(formatMeters(rows, defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("up to $199.99 credit left (expires Jan 1)");
     expect(formatMeters(rows, defaultPolicy, undefined, undefined, undefined, new Date("2027-01-02T00:00:00Z")).join("\n")).toContain("$199.99 credit expired Jan 1");
   });
 
   it("flags the hook line only within 5 days of expiry with more than $50 left, and keeps it when the line is full", async () => {
-    const { account } = await setup({ spend_log: undefined });
+    const { account } = await setup({ spend_logs: undefined });
     const line = async (now: string, extra: Parameters<typeof buildAgentLine>[0] = []) => {
       const at = new Date(now);
       return buildAgentLine([...extra, ...await observeApiCredit(account, at)], defaultPolicy, [], at).line;
@@ -105,7 +123,7 @@ describe("api credit adapter", () => {
 
   it("names the grant that expires first when several would fill the line", async () => {
     const at = new Date("2026-12-28T00:00:00Z");
-    const grant = async (expires: string, name: string) => (await observeApiCredit({ ...(await setup({ spend_log: undefined, expires })).account, name }, at))[0]!;
+    const grant = async (expires: string, name: string) => (await observeApiCredit({ ...(await setup({ spend_logs: undefined, expires })).account, name }, at))[0]!;
     const rows = [await grant("2026-12-31T00:00:00Z", "grant-late"), await grant("2026-12-28T05:00:00Z", "grant-soon")];
     expect(buildAgentLine(rows, defaultPolicy, [], at).line.indexOf("grant-soon")).toBeLessThan(buildAgentLine(rows, defaultPolicy, [], at).line.indexOf("grant-late"));
   });
@@ -114,7 +132,7 @@ describe("api credit adapter", () => {
     const root = await mkdtemp(join(tmpdir(), "api-credit-clear-"));
     temporary.push(root);
     const store = await HeadroomStore.open(join(root, ".headroom"));
-    const { account } = await setup({ spend_log: undefined });
+    const { account } = await setup({ spend_logs: undefined });
     store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
     store.clearManualCredits("anthropic-api", new Date("2026-12-07T20:01:00Z"));
     expect(store.latestPerWindow("anthropic-api:usd")).toHaveLength(1);
