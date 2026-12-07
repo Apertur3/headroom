@@ -13,7 +13,7 @@
  * row fails the reading instead of quietly handing spent dollars back, except a
  * log marked `optional` that does not exist yet (once it exists it must read). */
 import { realpath } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
 import { assertSafeAncestry, expandHome } from "../paths.js";
 import { readBoundedRegularFile } from "../security.js";
@@ -53,8 +53,6 @@ function parseGrant(text: string): Grant {
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
     return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true };
   });
-  // One file listed twice would count its charges twice.
-  if (new Set(logs.map((log) => log.path)).size !== logs.length) throw new CreditFileError("each spend log needs its own file");
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
 
@@ -107,7 +105,12 @@ export async function observeApiCredit(account: ProviderAccount, now = new Date(
   try {
     const grant = parseGrant(await safeRead(account.location, GRANT_MAX_BYTES, "balance file"));
     const split = [];
+    const seen = new Set<string>();
     for (const log of grant.logs) {
+      // One file under two spellings (./, a symlinked folder) would count its charges twice.
+      const real = await realpath(dirname(log.path)).then((folder) => join(folder, basename(log.path))).catch(() => resolve(log.path));
+      if (seen.has(real)) throw new CreditFileError("each spend log needs its own file");
+      seen.add(real);
       const text = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
       split.push({ name: log.name, spent_usd: text === undefined ? 0 : loggedSpend(text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
     }
