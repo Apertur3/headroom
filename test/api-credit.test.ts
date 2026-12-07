@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -88,6 +88,18 @@ describe("api credit adapter", () => {
     const [one] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(one!.metadata!.spend_split).toEqual([{ name: "a", spent_usd: 10.5, share_usd: 99.5 }]);
     expect(formatMeters([one!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("spent: a $10.50 of $99.5");
+  });
+
+  it.skipIf(process.platform === "win32")("reads a spend log from a group-writable folder (an external drive) but not a balance file from one", async () => {
+    const { account, dir } = await setup({ spend_logs: undefined });
+    const shared = join(dir, "shared");
+    await mkdir(shared);
+    await chmod(shared, 0o775);
+    await writeFile(join(shared, "log.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    await writeFile(account.location, JSON.stringify({ balance_usd: 200, as_of: "2000-01-01T00:00:00Z", expires: "2027-01-01T18:36:00Z", spend_logs: [{ name: "drive", path: join(shared, "log.tsv") }] }));
+    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
+    await copyFile(account.location, join(shared, "grant.json"));
+    expect((await observeApiCredit({ ...account, location: join(shared, "grant.json") }))[0]).toMatchObject({ freshness: "failed", reason: "balance file is not a plain readable file in a safe folder" });
   });
 
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {

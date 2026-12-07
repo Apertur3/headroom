@@ -89,11 +89,15 @@ export function loggedSpend(text: string, since: number): number {
   return Math.round(total * 1e6) / 1e6;
 }
 
-async function safeRead(path: string, maxBytes: number, what: string): Promise<{ text: string; resolved: string }> {
+/** `guardFolder` holds the folder chain to the same bar as Headroom's own home: nothing above it group or
+ * world writable. It is for the balance file only. A spend log is read-only input that can do no more than
+ * lower a displayed balance, and it often sits on an external drive that is group writable (staff), so it
+ * gets the file checks (regular file, no symlink, bounded) without the folder bar. */
+async function safeRead(path: string, maxBytes: number, what: string, guardFolder = false): Promise<{ text: string; resolved: string }> {
   try {
-    // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the ancestry check never saw.
+    // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the checks never saw.
     const resolved = join(await realpath(dirname(path)), basename(path));
-    await assertSafeAncestry(dirname(resolved));
+    if (guardFolder) await assertSafeAncestry(dirname(resolved));
     return { text: await readBoundedRegularFile(resolved, maxBytes), resolved };
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -103,7 +107,7 @@ async function safeRead(path: string, maxBytes: number, what: string): Promise<{
 
 export async function observeApiCredit(account: ProviderAccount, now = new Date()): Promise<Observation[]> {
   try {
-    const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
+    const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file", true)).text);
     const split = [];
     const seen = new Set<string>();
     for (const log of grant.logs) {

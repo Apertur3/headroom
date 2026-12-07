@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.28] - 2026-12-08
+
+### Fixed
+
+- The API-credit spend log can now sit on an external drive. 0.2.27 refused any log whose folder chain was group-writable, which is how a macOS external drive is set up by default, and reported "not a plain readable file in a safe folder". The log is read-only input that can only lower a displayed balance, so it now gets the file checks (regular file, no symlink, size limit) without the folder rule. The balance file under the Headroom home keeps the folder rule.
+
 ## [0.2.27] - 2026-12-07
 
 ### Added
