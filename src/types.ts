@@ -31,7 +31,7 @@ export interface ProviderAccount {
   name: string;
   /** Absent is enabled. Disabled principals stay configured but are never read. */
   enabled?: boolean;
-  vendor: "codex" | "claude" | "antigravity" | "gemini" | "grok" | "kimi";
+  vendor: "codex" | "claude" | "antigravity" | "gemini" | "grok" | "kimi" | "anthropic-api";
   location: string;
   /** `native-ts` is credential-local TypeScript; `engine` is the optional Swift engine. */
   adapter: "codexbar" | "native" | "native-ts" | "engine" | "pending";
@@ -86,7 +86,7 @@ export interface Observation {
   principal_id: string;
   meter_id: string;
   window: { kind: "rolling" | "fixed" | "count" | "state"; minutes: number | null; enforcement: "hard" | "soft" } | null;
-  quantity: { used: number; limit: number | null; remaining: number | null; unit: "percent" | "tokens" | "requests" | "credits" } | null;
+  quantity: { used: number; limit: number | null; remaining: number | null; unit: "percent" | "tokens" | "requests" | "credits" | "usd" } | null;
   resets_at: string | null;
   observed_at: string;
   fetched_at: string;
@@ -102,6 +102,8 @@ export interface Observation {
   metadata?: {
     plan?: string | null;
     free_resets_available?: number | null;
+    /** API-credit account: spend per cost log (a shared grant), in dollars. */
+    spend_split?: { name: string; spent_usd: number; share_usd?: number }[];
     /** Local-pool facts. They deliberately contain no credentials or prompts. */
     state?: "UP" | "BUSY" | "DOWN";
     model_ids?: string[];

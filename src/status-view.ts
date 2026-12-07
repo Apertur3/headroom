@@ -19,6 +19,7 @@
  */
 import { IDLE_WINDOW_REASON } from "./engine/observation.js";
 import { creditsLapsed } from "./credits.js";
+import { isMoneyCredit, moneyCreditText } from "./cost.js";
 import { withEffectiveFreshness } from "./pace.js";
 import { blockedLaneReason, blockedLaneSummary, isVisibilityOnly, paceDecision, reserveFor, reserveNote, type Policy } from "./policy.js";
 import { decodeResetSeen, formatClockTime, formatOverdueReset, formatResetsIn, formatResetsInCoarse, servedResetsIn } from "./resets.js";
@@ -138,7 +139,7 @@ function freshnessWord(windows: Observation[]): string {
 }
 
 function isCredits(observation: Observation): boolean {
-  return observation.window?.kind === "count" && observation.quantity?.unit === "credits";
+  return observation.window?.kind === "count" && (observation.quantity?.unit === "credits" || observation.quantity?.unit === "usd");
 }
 
 function isLocalPool(observation: Observation): boolean {
@@ -185,6 +186,7 @@ function formatWindow(observation: Observation, state: PaceState, reason: string
     const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
     const expiry = date && !Number.isNaN(date.getTime()) ? ` (expires ${formatCreditExpiryDay(observation.resets_at)})` : "";
     const manual = observation.source === "manual" ? " (manual)" : "";
+    if (isMoneyCredit(observation)) return moneyCreditText(observation, now);
     if (creditsLapsed(observation, now)) return `credits ${available} expired ${formatCreditExpiryDay(observation.resets_at)}${manual}`;
     return `credits ${available} available${expiry}${manual}`;
   }
@@ -444,6 +446,7 @@ function usedCell(observation: Observation, state: PaceState): string {
 /** A credit balance is a count with an expiry, not a window with a pace, so
  * it gets the whole row after the meter name instead of the four columns. */
 function creditsCell(observation: Observation, now: Date): string {
+  if (isMoneyCredit(observation)) return moneyCreditText(observation, now);
   const available = observation.quantity?.remaining ?? 0;
   const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
   const manual = observation.source === "manual" ? " (manual)" : "";

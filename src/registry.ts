@@ -107,7 +107,8 @@ export async function writeDiscoveredAccounts(accounts: Account[]): Promise<void
       return { ...account, ...kept, ...(old?.enabled === false ? { enabled: false } : {}) } as Account;
     });
     const localAccounts = existing.filter(isLocalAccount);
-    const merged = [...discovered, ...localAccounts];
+    // A free-API-credit account is operator configuration (a balance file), never discoverable: keep it.
+    const merged = [...discovered, ...localAccounts, ...existing.filter((account) => !isLocalAccount(account) && account.vendor === "anthropic-api")];
     // Atomic (temp file + rename) on every platform, and 0600 on POSIX (mode
     // bits are meaningless on Windows, which has no equivalent here -- see
     // writeFileAtomic's own doc comment): a plain writeFile's `mode` option
@@ -181,10 +182,11 @@ function validate(value: Record<string, string>): Account {
     if (!value.name || !value.base_url || (value.adapter && value.adapter !== "native")) throw new Error("Invalid local account entry in accounts.toml");
     return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), kind: "local", base_url: value.base_url, ...(value.wake ? { wake: value.wake } : {}), adapter: "native" } satisfies LocalAccount;
   }
-  if (!value.name || (value.vendor !== "codex" && value.vendor !== "claude" && value.vendor !== "antigravity" && value.vendor !== "gemini" && value.vendor !== "grok" && value.vendor !== "kimi") || !value.location || (value.adapter !== "codexbar" && value.adapter !== "native" && value.adapter !== "native-ts" && value.adapter !== "engine" && value.adapter !== "pending")) throw new Error("Invalid account entry in accounts.toml");
+  if (!value.name || (value.vendor !== "codex" && value.vendor !== "claude" && value.vendor !== "antigravity" && value.vendor !== "gemini" && value.vendor !== "grok" && value.vendor !== "kimi" && value.vendor !== "anthropic-api") || !value.location || (value.adapter !== "codexbar" && value.adapter !== "native" && value.adapter !== "native-ts" && value.adapter !== "engine" && value.adapter !== "pending")) throw new Error("Invalid account entry in accounts.toml");
   // `native` was the old Swift-first spelling. Preserve existing configs while
   // making the new registry default unambiguous.
-  const adapter = value.adapter === "native" ? (value.vendor === "antigravity" ? "engine" : "native-ts") : value.adapter;
+  // The API-credit account is read by its own TypeScript adapter only; no engine can read its balance file.
+  const adapter = value.vendor === "anthropic-api" || value.adapter === "native" ? (value.vendor === "antigravity" ? "engine" : "native-ts") : value.adapter;
   return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), vendor: value.vendor, location: value.location, adapter, ...(value.agy_path ? { agy_path: expandHome(value.agy_path) } : {}), ...(value.alias ? { alias: value.alias } : {}), ...(value.keychain_service ? { keychain_service: value.keychain_service } : {}), ...(value.keychain_account ? { keychain_account: value.keychain_account } : {}) } as ProviderAccount;
 }
 

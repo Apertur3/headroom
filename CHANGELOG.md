@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-07
+
+### Added
+
+- A free or prepaid API credit shows in status: `up to $189.49 credit left (expires Jan 1)`. Anthropic gives some plans a monthly API credit that Claude Code cannot spend, and an unused grant expires without a word. Write the console balance and expiry to a small file, add one `vendor = "anthropic-api"` account, and Headroom subtracts the spend from your own cost log. When more than $50 is left within 5 days of expiry, the line every agent sees names it, so any of them can use it. A grant shared by several tools reads from several cost logs and shows the split. No key is read and no service is called. See `docs/vendors.md`.
+
 ## [0.2.26] - 2026-11-27
 
 ### Changed (action needed)

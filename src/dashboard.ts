@@ -1,4 +1,4 @@
-import { leaseSpendText } from "./cost.js";
+import { isMoneyCredit, leaseSpendText, moneyCreditText } from "./cost.js";
 import type { ReadStream, WriteStream } from "node:tty";
 import { readPolicy } from "./config.js";
 import { DASHBOARD_HEALTH_TIMEOUT_MS, DASHBOARD_REQUEST_TIMEOUT_MS, dashboardSnapshot, noticeShown, readDashboardStore, type DashboardModel as CachedDashboardModel, type DashboardReader, type DashboardSnapshot } from "./dashboard-data.js";
@@ -409,6 +409,7 @@ function windowLines(row: Observation, model: DashboardModel, view: DashboardVie
     const status = state === "UP" ? "ok" : state === "BUSY" ? "busy" : "down";
     return [`  ${row.principal_id}  ${state}  ${row.metadata?.model_ids?.join(",") || "?"}  ${row.metadata?.running ?? row.quantity?.used ?? 0} running, ${row.metadata?.waiting ?? 0} waiting  ${status}${row.reason && row.reason !== "down" ? ` (${row.reason})` : ""}`];
   }
+  if (isMoneyCredit(row)) return [`  ${moneyCreditText(row)}`];
   if (row.quantity?.unit === "credits") return [`  credits  ${row.quantity.remaining ?? "?"} available${creditExpiry(row.resets_at)}`];
   const unknown = decision.state === "UNKNOWN";
   const used = !unknown && row.quantity?.unit === "percent" ? row.quantity.used : null;
@@ -508,6 +509,11 @@ function meterOverviewLines(model: DashboardModel, view: DashboardView, focusedM
       const state = rows[0].metadata?.state ?? "DOWN";
       const status = state === "UP" ? "ok" : state === "BUSY" ? "busy" : "down";
       lines.push(`${prefix}${meterId.padEnd(meterColWidth)}  ${state}  ${rows[0].metadata?.model_ids?.[0] ?? "?"}  ${rows[0].metadata?.running ?? rows[0].quantity?.used ?? 0} running, ${rows[0].metadata?.waiting ?? 0} waiting  ${status}`);
+      continue;
+    }
+
+    if (isMoneyCredit(rows[0])) {
+      lines.push(`${prefix}${meterId.padEnd(meterColWidth)}  ${moneyCreditText(rows[0])}`);
       continue;
     }
 

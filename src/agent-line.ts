@@ -15,6 +15,7 @@ import { open, rename, unlink, lstat, readFile, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { readPolicy } from "./config.js";
+import { isMoneyCredit } from "./cost.js";
 import { creditsLapsed, isCurrentBankedResetObservation } from "./credits.js";
 import { headroomHome } from "./paths.js";
 import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, type Policy } from "./policy.js";
@@ -156,6 +157,18 @@ function unconfirmedSegments(rows: Observation[]): { name: string; text: string 
     .sort((a, b) => a.text.localeCompare(b.text));
 }
 
+/** Flags a money credit about to go unused: more than $50 left within 5 days of expiry.
+ * Every session sees it, so any of them can spend it. It leads the line so the length cap
+ * never drops it; outside that window nothing is added. */
+function expiringCreditSegments(rows: Observation[], now: Date): string[] {
+  return [...rows].sort((a, b) => Date.parse(a.resets_at ?? "") - Date.parse(b.resets_at ?? "")).flatMap((item) => {
+    const left = item.quantity?.remaining ?? 0;
+    const days = item.resets_at ? (Date.parse(item.resets_at) - now.getTime()) / 86_400_000 : Number.NaN;
+    if (!isMoneyCredit(item) || item.freshness !== "fresh" || left <= 50 || !(days > 0 && days <= 5)) return [];
+    return [`${sanitizeName(item.principal_id)} up to $${Math.floor(left)} credit expires ${expiryDay(item.resets_at)} (in ${Math.ceil(days)}d)`];
+  });
+}
+
 function segment(account: AgentLineAccount): string {
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
@@ -169,9 +182,9 @@ function segment(account: AgentLineAccount): string {
 
 /** Joins the account segments, most constrained first, dropping from the end
  * past MAX_LINE_CHARS and naming how many were left out. */
-function joinLine(accounts: AgentLineAccount[], extra: string[] = []): string {
-  if (!accounts.length && !extra.length) return `${PREFIX} no accounts with a quota reading`;
-  const segments = [...accounts.map(segment), ...extra];
+function joinLine(accounts: AgentLineAccount[], extra: string[] = [], lead: string[] = []): string {
+  if (!accounts.length && !extra.length && !lead.length) return `${PREFIX} no accounts with a quota reading`;
+  const segments = [...lead, ...accounts.map(segment), ...extra];
   let kept = segments.length;
   const render = (count: number): string => `${PREFIX} ${segments.slice(0, count).join(SEPARATOR)}${count < segments.length ? `${SEPARATOR}+${segments.length - count} more` : ""}`;
   while (kept > 1 && render(kept).length > MAX_LINE_CHARS) kept -= 1;
@@ -204,7 +217,7 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)]), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], expiringCreditSegments([...byPrincipal.values()].flat(), now)), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

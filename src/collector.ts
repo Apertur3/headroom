@@ -14,6 +14,7 @@ import {
   type AntigravityClassification, type AntigravityLaneState, type AntigravityPayloadKind, type EngineRead,
 } from "./antigravity-lanes.js";
 import { retiredGeminiObservations } from "./adapters/gemini.js";
+import { observeApiCredit } from "./adapters/api-credit.js";
 import { observeGrok } from "./adapters/grok.js";
 import { observeKimi } from "./adapters/kimi.js";
 import { observeLocal } from "./engine/local.js";
@@ -248,6 +249,13 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
     observations.push(...result);
     const protectedFailure = result.find((item) => item.freshness === "failed" && PROTECTED_STATUS_PATTERN.test(item.reason ?? ""));
     if (protectedFailure) failures.push(`${account.name} source failed: ${protectedFailure.reason}`);
+  }
+  // A free API credit has no balance endpoint: the operator's reading minus a local spend log.
+  for (const account of providerAccounts.filter((item) => item.vendor === "anthropic-api")) {
+    const result = await observeApiCredit(account);
+    observations.push(...result);
+    const failure = result.find((item) => item.freshness === "failed");
+    if (failure) failures.push(`${account.name} source failed: ${failure.reason}`);
   }
   // Preserve old account IDs as UNKNOWN with migration guidance, without polling.
   for (const account of providerAccounts.filter((item) => item.vendor === "gemini")) {

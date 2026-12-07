@@ -6,6 +6,8 @@ import { findStaleLanes, laneAgeText } from "./canary.js";
 import { parseBundleFlag, writeDoctorBundle } from "./bundle.js";
 import { GEMINI_RETIRED_REASON } from "./adapters/gemini.js";
 import { claudeStatuslineNotice, freshStatuslineSnapshot, statuslineSnapshotDirs } from "./adapters/claude-statusline.js";
+import { observeApiCredit } from "./adapters/api-credit.js";
+import { moneyCreditText } from "./cost.js";
 import { grokAuthPath } from "./adapters/grok.js";
 import { isKimiCliCredential, kimiTokenPath, legacyMoonshotKeyFile, moonshotKeyFileFix } from "./adapters/kimi.js";
 import { readPolicy, readRouting } from "./config.js";
@@ -132,6 +134,13 @@ export async function credentialCheck(account: Account, grantsNeeded: Map<string
     return status === "present" && !shared
       ? check("OK", `principal ${account.name} credential`, `${label} present (${kimiPath})`, "no action needed")
       : check("FAIL", `principal ${account.name} credential`, shared ? `${label} is readable by group or other (${kimiPath})` : `missing or unsafe ${label} (${kimiPath})`, fix);
+  }
+  if (account.vendor === "anthropic-api") {
+    // No credential at all: the operator's balance file and spend log, read exactly as the poll reads them.
+    const [reading] = await observeApiCredit(account);
+    return reading?.freshness === "fresh"
+      ? check("OK", `principal ${account.name} balance file`, `readable (${account.location}); ${moneyCreditText(reading)}`, "no action needed")
+      : check("FAIL", `principal ${account.name} balance file`, `${reading?.reason ?? "no reading"} (${account.location})`, "write balance_usd, as_of, expires and spend_logs there; see docs/vendors.md");
   }
   const path = credentialPath(account.vendor, account.location);
   // Off macOS the Claude login lives in this file, which Claude Code also fills with MCP tokens
