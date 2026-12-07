@@ -569,7 +569,8 @@ adapter = "native-ts"
 ```
 
 `spend_log` is optional: a tab-separated file with a header holding `time` (local time) and `cost_usd`.
-Every row dated after `as_of` is subtracted. Spend that is not in the log is invisible, so status reads
+Every row dated after `as_of` is subtracted. A log that is missing, or has a row Headroom cannot read, fails the reading
+(`headroom doctor` says why) instead of handing spent dollars back. Spend that is not in the log is invisible, so status reads
 `up to $189.49 credit left (expires Jan 1)`: the true balance can only be lower. After the expiry date
 it reads `expired`; Headroom never assumes the next grant arrived, so write a new reading when it does.
 When more than $50 is left within 5 days of expiry, the line every agent sees also carries

@@ -251,7 +251,12 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
     if (protectedFailure) failures.push(`${account.name} source failed: ${protectedFailure.reason}`);
   }
   // A free API credit has no balance endpoint: the operator's reading minus a local spend log.
-  for (const account of providerAccounts.filter((item) => item.vendor === "anthropic-api")) observations.push(...await observeApiCredit(account));
+  for (const account of providerAccounts.filter((item) => item.vendor === "anthropic-api")) {
+    const result = await observeApiCredit(account);
+    observations.push(...result);
+    const failure = result.find((item) => item.freshness === "failed");
+    if (failure) failures.push(`${account.name} source failed: ${failure.reason}`);
+  }
   // Preserve old account IDs as UNKNOWN with migration guidance, without polling.
   for (const account of providerAccounts.filter((item) => item.vendor === "gemini")) {
     const result = retiredGeminiObservations(account);

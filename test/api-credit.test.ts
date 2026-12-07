@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,63 +6,104 @@ import { loggedSpend, observeApiCredit } from "../src/adapters/api-credit.js";
 import { buildAgentLine } from "../src/agent-line.js";
 import { defaultPolicy } from "../src/policy.js";
 import { formatMeters } from "../src/status-view.js";
+import { HeadroomStore } from "../src/store.js";
 import type { ProviderAccount } from "../src/types.js";
 
 const temporary: string[] = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
 // Synthetic: a $200 grant read at 10:00 UTC, expiring 1 Jan 2027, with one dated row before the reading.
-const LOG = ["time\tstep\tcost_usd", "2026-12-07 09:00:00\tbefore\t5.00", "2026-12-07 12:30:00\tone\t0.0019", "2026-12-07 12:45:00\ttwo\t10.50", "garbage\tx\tnope", ""].join("\n");
+const LOG = ["time\tstep\tcost_usd", "2026-12-07 09:00:00\tbefore\t5.00", "2026-12-07 12:30:00\tone\t0.0019", "2026-12-07 12:45:00\ttwo\t10.50", ""].join("\n");
 
-async function setup(grant: Record<string, unknown>, log?: string): Promise<ProviderAccount> {
+async function setup(grant: Record<string, unknown>, log?: string): Promise<{ account: ProviderAccount; dir: string }> {
   const dir = await mkdtemp(join(tmpdir(), "api-credit-"));
   temporary.push(dir);
   if (log !== undefined) await writeFile(join(dir, "costs.tsv"), log);
   await writeFile(join(dir, "grant.json"), JSON.stringify({ balance_usd: 199.99, as_of: "2026-12-07T10:00:00Z", expires: "2027-01-01T18:36:00Z", grant_usd: 200, spend_log: join(dir, "costs.tsv"), ...grant }));
-  return { name: "anthropic-api", vendor: "anthropic-api", location: join(dir, "grant.json"), adapter: "native-ts" };
+  return { account: { name: "anthropic-api", vendor: "anthropic-api", location: join(dir, "grant.json"), adapter: "native-ts" }, dir };
 }
 
 describe("api credit adapter", () => {
-  it("is the reading minus logged spend after it, and ignores rows before the reading and bad rows", async () => {
+  it("is the reading minus logged spend after it, and ignores rows before the reading", async () => {
     // The log is local time, so only the row dates relative to the reading matter on any machine zone.
-    const account = await setup({ as_of: new Date(Date.parse("2026-12-07T12:00:00") - 1).toISOString() }, LOG);
+    const { account } = await setup({ as_of: new Date(Date.parse("2026-12-07T12:00:00") - 1).toISOString() }, LOG);
     const [row] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
-    expect(row).toMatchObject({ meter_id: "anthropic-api:credits", freshness: "fresh", resets_at: "2027-01-01T18:36:00.000Z", metadata: { currency: "USD" }, quantity: { limit: 200, remaining: 189.49, unit: "credits" } });
+    expect(row).toMatchObject({ meter_id: "anthropic-api:credits", freshness: "fresh", resets_at: "2027-01-01T18:36:00.000Z", quantity: { limit: 200, remaining: 189.49, unit: "usd" } });
     expect(row!.quantity!.used).toBeCloseTo(10.51, 2);
   });
 
-  it("counts no spend when the log is missing, and never goes below zero", async () => {
-    const account = await setup({ balance_usd: 1 });
+  it("with no log configured counts no spend, and never goes below zero", async () => {
+    const { account } = await setup({ balance_usd: 1, spend_log: undefined });
     expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(1);
     const spent = await setup({ balance_usd: 1, as_of: "2000-01-01T00:00:00Z" }, LOG);
-    expect((await observeApiCredit(spent))[0]!.quantity!.remaining).toBe(0);
+    expect((await observeApiCredit(spent.account))[0]!.quantity!.remaining).toBe(0);
   });
 
-  it("fails closed on a bad file or log instead of reporting a balance", async () => {
-    const bad = await setup({ expires: "not a date" });
-    expect((await observeApiCredit(bad))[0]).toMatchObject({ freshness: "failed", quantity: null });
+  it("fails closed, with a fixed reason, when the log is gone or a row cannot be read", async () => {
+    const gone = await setup({}); // spend_log is set but the file was never written
+    expect((await observeApiCredit(gone.account))[0]).toMatchObject({ freshness: "failed", quantity: null, reason: "spend log not found" });
+    const bad = await setup({ as_of: "2000-01-01T00:00:00Z" }, "time\tcost_usd\n2026-12-07 12:30:00\t75oops\n");
+    expect((await observeApiCredit(bad.account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
     const noColumns = await setup({}, "a\tb\n1\t2\n");
-    expect((await observeApiCredit(noColumns))[0]).toMatchObject({ freshness: "failed" });
+    expect((await observeApiCredit(noColumns.account))[0]).toMatchObject({ freshness: "failed" });
     expect(() => loggedSpend("time\n", 0)).toThrow(/cost_usd/);
   });
 
-  it("shows an upper bound while valid and expired after the date", async () => {
-    const account = await setup({});
+  it("refuses a symlinked file, an impossible date and file text in the reason", async () => {
+    const { account, dir } = await setup({}, LOG);
+    await symlink(join(dir, "grant.json"), join(dir, "link.json"));
+    expect((await observeApiCredit({ ...account, location: join(dir, "link.json") }))[0]).toMatchObject({ freshness: "failed", reason: "balance file is not a plain readable file in a safe folder" });
+    expect((await observeApiCredit((await setup({ expires: "2027-02-30T00:00:00Z" }, LOG)).account))[0]!.reason).toBe("expires must be a real date: YYYY-MM-DD or an ISO instant");
+    await writeFile(join(dir, "secret.json"), "sentinel_opaque_demo");
+    const leaked = (await observeApiCredit({ ...account, location: join(dir, "secret.json") }))[0]!;
+    expect(leaked.reason).toBe("balance file is not valid JSON");
+  });
+
+  it("counts a charge in the repeated hour of a clock change", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Europe/Amsterdam";
+    try {
+      // 2026-10-25 02:15 happens twice; the second one is 01:15Z. The reading at 01:00Z precedes it.
+      expect(loggedSpend("time\tcost_usd\n2026-10-25 02:15:00\t75\n", Date.parse("2026-10-25T01:00:00Z"))).toBe(75);
+      expect(loggedSpend("time\tcost_usd\n2026-10-25 01:15:00\t75\n", Date.parse("2026-10-25T01:00:00Z"))).toBe(0);
+    } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
+  });
+
+  it("shows an upper bound while valid and expired after the date, in the status table", async () => {
+    const { account } = await setup({ spend_log: undefined });
     const rows = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(formatMeters(rows, defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("up to $199.99 credit left (expires Jan 1)");
     expect(formatMeters(rows, defaultPolicy, undefined, undefined, undefined, new Date("2027-01-02T00:00:00Z")).join("\n")).toContain("$199.99 credit expired Jan 1");
   });
 
-  it("flags the hook line only within 5 days of expiry with more than $50 left", async () => {
-    const account = await setup({});
-    const line = async (now: string) => {
+  it("flags the hook line only within 5 days of expiry with more than $50 left, and keeps it when the line is full", async () => {
+    const { account } = await setup({ spend_log: undefined });
+    const line = async (now: string, extra: Parameters<typeof buildAgentLine>[0] = []) => {
       const at = new Date(now);
-      return buildAgentLine(await observeApiCredit(account, at), defaultPolicy, [], at).line;
+      return buildAgentLine([...extra, ...await observeApiCredit(account, at)], defaultPolicy, [], at).line;
     };
     expect(await line("2026-12-10T00:00:00Z")).not.toContain("credit expires");
     expect(await line("2026-12-28T00:00:00Z")).toContain("anthropic-api up to $199 credit expires Jan 1 (in 5d)");
     expect(await line("2027-01-02T00:00:00Z")).not.toContain("credit expires");
+    const crowded = Array.from({ length: 6 }, (_, index) => ({ principal_id: `crowded-${index}`, meter_id: `crowded-${index}:main`, window: { kind: "fixed" as const, minutes: 10_080, enforcement: "hard" as const }, quantity: { used: 95, limit: 100, remaining: 5, unit: "percent" as const }, resets_at: "2026-12-31T00:00:00Z", observed_at: "2026-12-28T00:00:00Z", fetched_at: "2026-12-28T00:00:00Z", source: "native:test", truth: "official" as const, freshness: "fresh" as const, confidence: 1, adapter_version: "t", upstream_schema_version: "t" }));
+    expect(await line("2026-12-28T00:00:00Z", crowded)).toContain("anthropic-api up to $199 credit expires");
     const low = await setup({ balance_usd: 40 });
-    expect(buildAgentLine(await observeApiCredit(low, new Date("2026-12-28T00:00:00Z")), defaultPolicy, [], new Date("2026-12-28T00:00:00Z")).line).not.toContain("credit expires");
+    expect(buildAgentLine(await observeApiCredit(low.account, new Date("2026-12-28T00:00:00Z")), defaultPolicy, [], new Date("2026-12-28T00:00:00Z")).line).not.toContain("credit expires");
+  });
+
+  it("never becomes a banked reset: no events, not in the credits list, and a later failure never serves the old balance", async () => {
+    const root = await mkdtemp(join(tmpdir(), "api-credit-store-"));
+    temporary.push(root);
+    const store = await HeadroomStore.open(join(root, ".headroom"));
+    const { account, dir } = await setup({ balance_usd: 190, as_of: "2000-01-01T00:00:00Z" }, "time\tcost_usd\n");
+    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
+    await writeFile(join(dir, "costs.tsv"), "time\tcost_usd\n2026-12-07 20:30:00\t10.50\n");
+    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T21:00:00Z")));
+    expect(store.events("2000-01-01T00:00:00Z").filter((event) => ["free_reset_used", "free_reset_granted", "credits_changed"].includes(event.kind))).toEqual([]);
+    expect(store.credits()).toEqual([]);
+    await writeFile(join(dir, "grant.json"), "{}");
+    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T22:00:00Z")));
+    // A broken file must never keep serving the last good balance as current.
+    expect(store.latestPerWindow("anthropic-api:credits").every((row) => row.freshness !== "fresh")).toBe(true);
   });
 });
