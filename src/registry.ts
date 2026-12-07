@@ -107,7 +107,8 @@ export async function writeDiscoveredAccounts(accounts: Account[]): Promise<void
       return { ...account, ...kept, ...(old?.enabled === false ? { enabled: false } : {}) } as Account;
     });
     const localAccounts = existing.filter(isLocalAccount);
-    const merged = [...discovered, ...localAccounts];
+    // A free-API-credit account is operator configuration (a balance file), never discoverable: keep it.
+    const merged = [...discovered, ...localAccounts, ...existing.filter((account) => !isLocalAccount(account) && account.vendor === "anthropic-api")];
     // Atomic (temp file + rename) on every platform, and 0600 on POSIX (mode
     // bits are meaningless on Windows, which has no equivalent here -- see
     // writeFileAtomic's own doc comment): a plain writeFile's `mode` option

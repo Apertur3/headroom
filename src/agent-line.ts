@@ -15,7 +15,8 @@ import { open, rename, unlink, lstat, readFile, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { readPolicy } from "./config.js";
-import { creditsLapsed, isCurrentBankedResetObservation, isMoneyCredit } from "./credits.js";
+import { isMoneyCredit } from "./cost.js";
+import { creditsLapsed, isCurrentBankedResetObservation } from "./credits.js";
 import { headroomHome } from "./paths.js";
 import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, type Policy } from "./policy.js";
 import { formatResetsIn, servedResetsIn } from "./resets.js";
@@ -160,7 +161,7 @@ function unconfirmedSegments(rows: Observation[]): { name: string; text: string 
  * Every session sees it, so any of them can spend it. It leads the line so the length cap
  * never drops it; outside that window nothing is added. */
 function expiringCreditSegments(rows: Observation[], now: Date): string[] {
-  return rows.flatMap((item) => {
+  return [...rows].sort((a, b) => Date.parse(a.resets_at ?? "") - Date.parse(b.resets_at ?? "")).flatMap((item) => {
     const left = item.quantity?.remaining ?? 0;
     const days = item.resets_at ? (Date.parse(item.resets_at) - now.getTime()) / 86_400_000 : Number.NaN;
     if (!isMoneyCredit(item) || item.freshness !== "fresh" || left <= 50 || !(days > 0 && days <= 5)) return [];
@@ -216,7 +217,7 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], [...byPrincipal.values()].flatMap((rows) => expiringCreditSegments(rows, now))), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], expiringCreditSegments([...byPrincipal.values()].flat(), now)), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

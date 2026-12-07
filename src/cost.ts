@@ -1,4 +1,5 @@
-import type { Lease } from "./types.js";
+import { creditsLapsed } from "./credits.js";
+import type { Lease, Observation } from "./types.js";
 
 /**
  * Learned cost per action class: pure statistics over a set of per-lease
@@ -142,4 +143,20 @@ export function attributeSpend(deltaPercent: number, owners: Array<{ owner: stri
   const total = weights.reduce((sum, value) => sum + value, 0);
   const shares = total > 0 ? weights.map((weight) => deltaPercent * weight / total) : owners.map(() => deltaPercent / owners.length);
   return owners.map((item, index) => ({ owner: item.owner, share_percent: shares[index], confidence }));
+}
+
+/** A money balance (the api-credit adapter) has its own unit, so nothing that
+ * handles banked reset credits (events, `credits`, reminders) ever sees it. */
+export function isMoneyCredit(observation: Pick<Observation, "quantity"> | undefined): boolean {
+  return observation?.quantity?.unit === "usd";
+}
+
+/** "up to $189.49 credit left (expires Jan 1)", or "expired" once past. The balance is an
+ * upper bound: spend that no log recorded is invisible. Fixed English UTC day, like the rest. */
+export function moneyCreditText(observation: Pick<Observation, "quantity" | "resets_at">, now = new Date()): string {
+  const left = `$${Math.max(0, observation.quantity?.remaining ?? 0).toFixed(2)}`;
+  const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
+  const day = date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(date) : undefined;
+  if (creditsLapsed(observation, now)) return `${left} credit expired${day ? ` ${day}` : ""}`;
+  return `up to ${left} credit left${day ? ` (expires ${day})` : ""}`;
 }

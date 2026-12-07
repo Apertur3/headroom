@@ -18,7 +18,8 @@
  * and `--agent` as explicit overrides.
  */
 import { IDLE_WINDOW_REASON } from "./engine/observation.js";
-import { creditsLapsed, isMoneyCredit, moneyCreditText } from "./credits.js";
+import { creditsLapsed } from "./credits.js";
+import { isMoneyCredit, moneyCreditText } from "./cost.js";
 import { withEffectiveFreshness } from "./pace.js";
 import { blockedLaneReason, blockedLaneSummary, isVisibilityOnly, paceDecision, reserveFor, reserveNote, type Policy } from "./policy.js";
 import { decodeResetSeen, formatClockTime, formatOverdueReset, formatResetsIn, formatResetsInCoarse, servedResetsIn } from "./resets.js";

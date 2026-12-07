@@ -7,7 +7,7 @@ import { parseBundleFlag, writeDoctorBundle } from "./bundle.js";
 import { GEMINI_RETIRED_REASON } from "./adapters/gemini.js";
 import { claudeStatuslineNotice, freshStatuslineSnapshot, statuslineSnapshotDirs } from "./adapters/claude-statusline.js";
 import { observeApiCredit } from "./adapters/api-credit.js";
-import { moneyCreditText } from "./credits.js";
+import { moneyCreditText } from "./cost.js";
 import { grokAuthPath } from "./adapters/grok.js";
 import { isKimiCliCredential, kimiTokenPath, legacyMoonshotKeyFile, moonshotKeyFileFix } from "./adapters/kimi.js";
 import { readPolicy, readRouting } from "./config.js";

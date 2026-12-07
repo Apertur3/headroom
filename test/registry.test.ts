@@ -89,6 +89,19 @@ describe("disabled accounts", () => {
   });
 });
 
+describe("rediscovery keeps an API-credit account", () => {
+  it("does not drop the operator's balance-file account", async () => {
+    const root = await mkdtemp(join(tmpdir(), "headroom-registry-api-credit-"));
+    const previous = process.env.HEADROOM_HOME; process.env.HEADROOM_HOME = root;
+    try {
+      await writeFile(accountsPath(), ['[[accounts]]', 'name = "anthropic-api"', 'vendor = "anthropic-api"', 'location = "~/.headroom/credit.json"', 'adapter = "native-ts"', ''].join("\n"));
+      await writeDiscoveredAccounts([{ name: "claude-main", vendor: "claude", location: "~/.claude", adapter: "native-ts" }]);
+      const accounts = await readAccounts();
+      expect(accounts.map((account) => account.name).sort()).toEqual(["anthropic-api", "claude-main"]);
+    } finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; await rm(root, { recursive: true, force: true }); }
+  });
+});
+
 describe("accounts.toml writes: atomic, 0600, symlink-safe", () => {
   let root = "";
   afterEach(async () => { if (root) { await chmod(root, 0o700).catch(() => {}); await rm(root, { recursive: true, force: true }); } });

@@ -11,7 +11,8 @@
  * upper bound: "at least this much is left" is the honest reading. A configured
  * log that is missing or has an unreadable row fails the reading instead of
  * quietly handing spent dollars back. */
-import { dirname } from "node:path";
+import { realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
 import { assertSafeAncestry, expandHome } from "../paths.js";
 import { readBoundedRegularFile } from "../security.js";
@@ -31,7 +32,7 @@ class CreditFileError extends Error {}
 function failed(account: ProviderAccount, reason: string, now: Date): Observation {
   const at = now.toISOString();
   // The same count window a good reading uses, so a failure supersedes the last good row instead of hiding the meter.
-  return { principal_id: account.name, meter_id: `${account.name}:credits`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: null, resets_at: null, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "failed", confidence: 0, adapter_version: "native-ts", upstream_schema_version: "api-credit-1", reason };
+  return { principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: null, resets_at: null, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "failed", confidence: 0, adapter_version: "native-ts", upstream_schema_version: "api-credit-1", reason };
 }
 
 function parseGrant(text: string): Grant {
@@ -46,12 +47,18 @@ function parseGrant(text: string): Grant {
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), ...(typeof value.spend_log === "string" ? { spendLog: expandHome(value.spend_log) } : {}) };
 }
 
-/** The instant a zone-less local timestamp means. In the one hour a year the clock repeats, the later
- * reading is taken: counting too much spend is safe for an upper bound, counting too little is not. */
+/** The instant a zone-less "YYYY-MM-DD HH:MM:SS" local timestamp means; NaN for anything else, including a
+ * date that does not exist. When the clock repeats an hour, the later of the two instants is taken:
+ * counting a charge twice is safe for an upper bound, missing one is not. */
 function localInstant(text: string): number {
-  const at = Date.parse(text.replace(" ", "T"));
-  if (!Number.isFinite(at)) return Number.NaN;
-  return new Date(at + HOUR_MS).getTimezoneOffset() > new Date(at).getTimezoneOffset() ? at + HOUR_MS : at;
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text);
+  if (!match) return Number.NaN;
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number) as [number, number, number, number, number, number];
+  const same = (date: Date): boolean => date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day && date.getHours() === hour && date.getMinutes() === minute && date.getSeconds() === second;
+  const first = new Date(year, month - 1, day, hour, minute, second);
+  if (!same(first)) return Number.NaN;
+  const later = new Date(first.getTime() + (new Date(first.getTime() + 3 * HOUR_MS).getTimezoneOffset() - first.getTimezoneOffset()) * 60_000);
+  return same(later) ? later.getTime() : first.getTime();
 }
 
 /** Sum of `cost_usd` for rows dated after `since`. Blank lines are skipped; any other row that cannot be
@@ -75,8 +82,10 @@ export function loggedSpend(text: string, since: number): number {
 
 async function safeRead(path: string, maxBytes: number, what: string): Promise<string> {
   try {
-    await assertSafeAncestry(dirname(path));
-    return await readBoundedRegularFile(path, maxBytes);
+    // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the ancestry check never saw.
+    const resolved = join(await realpath(dirname(path)), basename(path));
+    await assertSafeAncestry(dirname(resolved));
+    return await readBoundedRegularFile(resolved, maxBytes);
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     throw new CreditFileError(code === "ENOENT" ? `${what} not found` : `${what} is not a plain readable file in a safe folder`);
@@ -89,7 +98,7 @@ export async function observeApiCredit(account: ProviderAccount, now = new Date(
     const spent = grant.spendLog ? loggedSpend(await safeRead(grant.spendLog, LOG_MAX_BYTES, "spend log"), grant.asOf) : 0;
     const remaining = Math.max(0, Math.round((grant.balance - spent) * 100) / 100);
     const at = now.toISOString();
-    return [{ principal_id: account.name, meter_id: `${account.name}:credits`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1" }];
+    return [{ principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1" }];
   } catch (error: unknown) {
     return [failed(account, error instanceof CreditFileError ? error.message : "API credit reading failed", now)];
   }

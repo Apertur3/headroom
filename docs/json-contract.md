@@ -170,7 +170,9 @@ An `Observation` (the unit everything else builds on) is: `principal_id`,
 `meter_id` (string, `principal:meter`); `window: { kind: "rolling" | "fixed" |
 "count" | "state", minutes: number | null, enforcement: "hard" | "soft" } |
 null`; `quantity: { used: number, limit: number | null, remaining: number |
-null, unit: "percent" | "tokens" | "requests" | "credits" } | null`;
+null, unit: "percent" | "tokens" | "requests" | "credits" | "usd" } | null`; `usd` (additive,
+from the API-credit account) is a money balance in dollars: `remaining` is an upper bound, and once `resets_at`
+has passed it is expired and must not be spent against;
 `resets_at: string | null`; `resets_in_seconds: number | null` and `resets_in:
 string | null` (computed fresh at response time, not stored). These retain
 their contract-1.0 meanings: a due or overdue reset has `resets_in_seconds:

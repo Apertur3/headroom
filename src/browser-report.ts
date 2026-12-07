@@ -1,5 +1,4 @@
-import { leaseSpendText } from "./cost.js";
-import { isMoneyCredit, moneyCreditText } from "./credits.js";
+import { isMoneyCredit, leaseSpendText, moneyCreditText } from "./cost.js";
 import { lstat, mkdir, open } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { SOURCE_SERIF_WOFF2_BASE64, SPLINE_MONO_WOFF2_BASE64 } from "./browser-report-fonts.js";
@@ -688,8 +687,7 @@ function renderLocalPoolPanel(pw: ProcessedWindow): string {
 
 /** Render a panel for credit counts. */
 function renderCreditsPanel(pw: ProcessedWindow): string {
-  const money = isMoneyCredit(pw);
-  const remaining = money ? moneyCreditText(pw).replace(/ \(expires .*\)$/, "") : pw.quantity?.remaining ?? pw.quantity?.used ?? "?";
+  const remaining = isMoneyCredit(pw) ? moneyCreditText(pw) : `${pw.quantity?.remaining ?? pw.quantity?.used ?? "?"} credits`;
   const limit = pw.quantity?.limit ?? "?";
   const expiry = pw.resets_at ? formatReset(pw.resets_at) : "No expiration";
 
@@ -705,7 +703,7 @@ function renderCreditsPanel(pw: ProcessedWindow): string {
       <div class="metric-mini-grid">
         <div class="mini-metric">
           <div class="mini-label muted">Available Balance</div>
-          <div class="mini-val mono">${escapeHtml(remaining)}${money ? "" : " credits"}</div>
+          <div class="mini-val mono">${escapeHtml(remaining)}</div>
         </div>
         <div class="mini-metric">
           <div class="mini-label muted">Allocation Limit</div>

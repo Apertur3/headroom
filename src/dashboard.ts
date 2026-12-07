@@ -1,5 +1,4 @@
-import { leaseSpendText } from "./cost.js";
-import { isMoneyCredit, moneyCreditText } from "./credits.js";
+import { isMoneyCredit, leaseSpendText, moneyCreditText } from "./cost.js";
 import type { ReadStream, WriteStream } from "node:tty";
 import { readPolicy } from "./config.js";
 import { DASHBOARD_HEALTH_TIMEOUT_MS, DASHBOARD_REQUEST_TIMEOUT_MS, dashboardSnapshot, noticeShown, readDashboardStore, type DashboardModel as CachedDashboardModel, type DashboardReader, type DashboardSnapshot } from "./dashboard-data.js";

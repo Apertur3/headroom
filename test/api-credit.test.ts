@@ -28,7 +28,7 @@ describe("api credit adapter", () => {
     // The log is local time, so only the row dates relative to the reading matter on any machine zone.
     const { account } = await setup({ as_of: new Date(Date.parse("2026-12-07T12:00:00") - 1).toISOString() }, LOG);
     const [row] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
-    expect(row).toMatchObject({ meter_id: "anthropic-api:credits", freshness: "fresh", resets_at: "2027-01-01T18:36:00.000Z", quantity: { limit: 200, remaining: 189.49, unit: "usd" } });
+    expect(row).toMatchObject({ meter_id: "anthropic-api:usd", freshness: "fresh", resets_at: "2027-01-01T18:36:00.000Z", quantity: { limit: 200, remaining: 189.49, unit: "usd" } });
     expect(row!.quantity!.used).toBeCloseTo(10.51, 2);
   });
 
@@ -59,6 +59,13 @@ describe("api credit adapter", () => {
     expect(leaked.reason).toBe("balance file is not valid JSON");
   });
 
+  it("refuses a log time it cannot read, instead of skipping its dollars", () => {
+    const since = Date.parse("2026-12-07T00:00:00Z");
+    expect(() => loggedSpend("time\tcost_usd\n0\t75\n", since)).toThrow(/row 2/);
+    expect(() => loggedSpend("time\tcost_usd\n2026-02-30 12:00:00\t75\n", since)).toThrow(/row 2/);
+    expect(() => loggedSpend("time\tcost_usd\n2026-12-07 12:00\t75\n", since)).toThrow(/row 2/);
+  });
+
   it("counts a charge in the repeated hour of a clock change", async () => {
     const zone = process.env.TZ;
     process.env.TZ = "Europe/Amsterdam";
@@ -66,6 +73,11 @@ describe("api credit adapter", () => {
       // 2026-10-25 02:15 happens twice; the second one is 01:15Z. The reading at 01:00Z precedes it.
       expect(loggedSpend("time\tcost_usd\n2026-10-25 02:15:00\t75\n", Date.parse("2026-10-25T01:00:00Z"))).toBe(75);
       expect(loggedSpend("time\tcost_usd\n2026-10-25 01:15:00\t75\n", Date.parse("2026-10-25T01:00:00Z"))).toBe(0);
+      // A half-hour clock change (Lord Howe) repeats 01:30-02:00; the later 01:45 is 15:15Z.
+      process.env.TZ = "Australia/Lord_Howe";
+      expect(loggedSpend("time\tcost_usd\n2026-04-05 01:45:00\t75\n", Date.parse("2026-04-04T15:10:00Z"))).toBe(75);
+      expect(loggedSpend("time\tcost_usd\n2026-04-05 01:45:00\t75\n", Date.parse("2026-04-04T15:20:00Z"))).toBe(0);
+      expect(loggedSpend("time\tcost_usd\n2026-04-05 01:10:00\t75\n", Date.parse("2026-04-04T15:20:00Z"))).toBe(0);
     } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
   });
 
@@ -91,6 +103,23 @@ describe("api credit adapter", () => {
     expect(buildAgentLine(await observeApiCredit(low.account, new Date("2026-12-28T00:00:00Z")), defaultPolicy, [], new Date("2026-12-28T00:00:00Z")).line).not.toContain("credit expires");
   });
 
+  it("names the grant that expires first when several would fill the line", async () => {
+    const at = new Date("2026-12-28T00:00:00Z");
+    const grant = async (expires: string, name: string) => (await observeApiCredit({ ...(await setup({ spend_log: undefined, expires })).account, name }, at))[0]!;
+    const rows = [await grant("2026-12-31T00:00:00Z", "grant-late"), await grant("2026-12-28T05:00:00Z", "grant-soon")];
+    expect(buildAgentLine(rows, defaultPolicy, [], at).line.indexOf("grant-soon")).toBeLessThan(buildAgentLine(rows, defaultPolicy, [], at).line.indexOf("grant-late"));
+  });
+
+  it("is not overwritten by credits commands: its meter is not the banked-reset meter", async () => {
+    const root = await mkdtemp(join(tmpdir(), "api-credit-clear-"));
+    temporary.push(root);
+    const store = await HeadroomStore.open(join(root, ".headroom"));
+    const { account } = await setup({ spend_log: undefined });
+    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
+    store.clearManualCredits("anthropic-api", new Date("2026-12-07T20:01:00Z"));
+    expect(store.latestPerWindow("anthropic-api:usd")).toHaveLength(1);
+  });
+
   it("never becomes a banked reset: no events, not in the credits list, and a later failure never serves the old balance", async () => {
     const root = await mkdtemp(join(tmpdir(), "api-credit-store-"));
     temporary.push(root);
@@ -103,7 +132,8 @@ describe("api credit adapter", () => {
     expect(store.credits()).toEqual([]);
     await writeFile(join(dir, "grant.json"), "{}");
     store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T22:00:00Z")));
-    // A broken file must never keep serving the last good balance as current.
-    expect(store.latestPerWindow("anthropic-api:credits").every((row) => row.freshness !== "fresh")).toBe(true);
+    // A broken file must never keep serving the last good balance as current. (The store hides a count meter
+    // whose newest poll failed rather than showing a failed row; doctor and the daemon's source failures say why.)
+    expect(store.latestPerWindow("anthropic-api:usd").filter((row) => row.freshness === "fresh")).toEqual([]);
   });
 });
