@@ -77,6 +77,8 @@ describe("api credit adapter", () => {
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/./a.tsv` }] }); // the same file spelled another way
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv`, optional: true }] }); // an optional log whose folder is absent counts nothing
+    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
     await set({ spend_logs: [{ name: "API: Batch", path: join(dir, "a.tsv") }, { name: "API/ Batch", path: join(dir, "b.tsv") }] }); // names that clean to the same text are fine
     expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(185.25);

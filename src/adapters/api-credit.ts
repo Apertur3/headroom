@@ -13,7 +13,7 @@
  * row fails the reading instead of quietly handing spent dollars back, except a
  * log marked `optional` that does not exist yet (once it exists it must read). */
 import { realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
 import { assertSafeAncestry, expandHome } from "../paths.js";
 import { readBoundedRegularFile } from "../security.js";
@@ -89,12 +89,12 @@ export function loggedSpend(text: string, since: number): number {
   return Math.round(total * 1e6) / 1e6;
 }
 
-async function safeRead(path: string, maxBytes: number, what: string): Promise<string> {
+async function safeRead(path: string, maxBytes: number, what: string): Promise<{ text: string; resolved: string }> {
   try {
     // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the ancestry check never saw.
     const resolved = join(await realpath(dirname(path)), basename(path));
     await assertSafeAncestry(dirname(resolved));
-    return await readBoundedRegularFile(resolved, maxBytes);
+    return { text: await readBoundedRegularFile(resolved, maxBytes), resolved };
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     throw new CreditFileError(code === "ENOENT" ? `${what} not found` : `${what} is not a plain readable file in a safe folder`);
@@ -103,16 +103,15 @@ async function safeRead(path: string, maxBytes: number, what: string): Promise<s
 
 export async function observeApiCredit(account: ProviderAccount, now = new Date()): Promise<Observation[]> {
   try {
-    const grant = parseGrant(await safeRead(account.location, GRANT_MAX_BYTES, "balance file"));
+    const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
     const split = [];
     const seen = new Set<string>();
     for (const log of grant.logs) {
-      // One file under two spellings (./, a symlinked folder) would count its charges twice.
-      const real = await realpath(dirname(log.path)).then((folder) => join(folder, basename(log.path))).catch(() => resolve(log.path));
-      if (seen.has(real)) throw new CreditFileError("each spend log needs its own file");
-      seen.add(real);
-      const text = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
-      split.push({ name: log.name, spent_usd: text === undefined ? 0 : loggedSpend(text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
+      const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
+      // The same file under two spellings (./, a symlinked folder) would count its charges twice. The path compared is the one just read.
+      if (read && seen.has(read.resolved)) throw new CreditFileError("each spend log needs its own file");
+      if (read) seen.add(read.resolved);
+      split.push({ name: log.name, spent_usd: read === undefined ? 0 : loggedSpend(read.text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
     }
     const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
     const remaining = Math.max(0, Math.round((grant.balance - spent) * 100) / 100);
