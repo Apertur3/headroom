@@ -31,7 +31,7 @@ export interface ProviderAccount {
   name: string;
   /** Absent is enabled. Disabled principals stay configured but are never read. */
   enabled?: boolean;
-  vendor: "codex" | "claude" | "antigravity" | "gemini" | "grok" | "kimi";
+  vendor: "codex" | "claude" | "antigravity" | "gemini" | "grok" | "kimi" | "anthropic-api";
   location: string;
   /** `native-ts` is credential-local TypeScript; `engine` is the optional Swift engine. */
   adapter: "codexbar" | "native" | "native-ts" | "engine" | "pending";
@@ -102,6 +102,8 @@ export interface Observation {
   metadata?: {
     plan?: string | null;
     free_resets_available?: number | null;
+    /** A money balance (api-credit adapter); `remaining` is in this currency. */
+    currency?: "USD";
     /** Local-pool facts. They deliberately contain no credentials or prompts. */
     state?: "UP" | "BUSY" | "DOWN";
     model_ids?: string[];

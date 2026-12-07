@@ -185,6 +185,8 @@ function formatWindow(observation: Observation, state: PaceState, reason: string
     const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
     const expiry = date && !Number.isNaN(date.getTime()) ? ` (expires ${formatCreditExpiryDay(observation.resets_at)})` : "";
     const manual = observation.source === "manual" ? " (manual)" : "";
+    // A money balance read from a local log is an upper bound, since spend elsewhere is invisible.
+    if (observation.metadata?.currency === "USD") return creditsLapsed(observation, now) ? `$${available.toFixed(2)} credit expired ${formatCreditExpiryDay(observation.resets_at)}` : `up to $${available.toFixed(2)} credit left${expiry}`;
     if (creditsLapsed(observation, now)) return `credits ${available} expired ${formatCreditExpiryDay(observation.resets_at)}${manual}`;
     return `credits ${available} available${expiry}${manual}`;
   }

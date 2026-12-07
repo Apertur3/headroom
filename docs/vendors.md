@@ -539,3 +539,38 @@ capacity is, because it still burns energy to be available.
 Known limitation, verified live: a pool that fails `/v1/models` (unreachable, wrong port, box
 asleep) is reported DOWN with the configured wake hint if one exists; it is never treated as
 UNKNOWN, since "down" is itself a confirmed state, not a missing read.
+
+## API credit (a free or prepaid balance with no balance endpoint)
+
+Some plans include a monthly API credit that Claude Code itself cannot spend (it covers the API, the
+Agent SDK and Batch). The console shows the balance, but a normal key cannot ask for it, and an unused
+grant simply expires. Headroom shows what is left and warns before it lapses. It needs no key and calls
+no service.
+
+Write a small JSON file, read the balance off the console once, and point an account at it in
+`accounts.toml`:
+
+```toml
+[[accounts]]
+name = "anthropic-api"
+vendor = "anthropic-api"
+location = "~/.headroom/anthropic-api-credit.json"
+adapter = "native-ts"
+```
+
+```json
+{
+  "balance_usd": 199.99,
+  "as_of": "2026-12-07T19:00:00Z",
+  "expires": "2027-01-01T18:36:00Z",
+  "grant_usd": 200,
+  "spend_log": "~/costs/api-spend.tsv"
+}
+```
+
+`spend_log` is optional: a tab-separated file with a header holding `time` (local time) and `cost_usd`.
+Every row dated after `as_of` is subtracted. Spend that is not in the log is invisible, so status reads
+`up to $189.49 credit left (expires Jan 1)`: the true balance can only be lower. After the expiry date
+it reads `expired`; Headroom never assumes the next grant arrived, so write a new reading when it does.
+When more than $50 is left within 5 days of expiry, the line every agent sees also carries
+`anthropic-api up to $189 credit expires Jan 1 (in 5d)`, so any of them can spend it.

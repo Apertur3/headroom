@@ -181,7 +181,7 @@ function validate(value: Record<string, string>): Account {
     if (!value.name || !value.base_url || (value.adapter && value.adapter !== "native")) throw new Error("Invalid local account entry in accounts.toml");
     return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), kind: "local", base_url: value.base_url, ...(value.wake ? { wake: value.wake } : {}), adapter: "native" } satisfies LocalAccount;
   }
-  if (!value.name || (value.vendor !== "codex" && value.vendor !== "claude" && value.vendor !== "antigravity" && value.vendor !== "gemini" && value.vendor !== "grok" && value.vendor !== "kimi") || !value.location || (value.adapter !== "codexbar" && value.adapter !== "native" && value.adapter !== "native-ts" && value.adapter !== "engine" && value.adapter !== "pending")) throw new Error("Invalid account entry in accounts.toml");
+  if (!value.name || (value.vendor !== "codex" && value.vendor !== "claude" && value.vendor !== "antigravity" && value.vendor !== "gemini" && value.vendor !== "grok" && value.vendor !== "kimi" && value.vendor !== "anthropic-api") || !value.location || (value.adapter !== "codexbar" && value.adapter !== "native" && value.adapter !== "native-ts" && value.adapter !== "engine" && value.adapter !== "pending")) throw new Error("Invalid account entry in accounts.toml");
   // `native` was the old Swift-first spelling. Preserve existing configs while
   // making the new registry default unambiguous.
   const adapter = value.adapter === "native" ? (value.vendor === "antigravity" ? "engine" : "native-ts") : value.adapter;

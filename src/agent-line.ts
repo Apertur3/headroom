@@ -156,6 +156,17 @@ function unconfirmedSegments(rows: Observation[]): { name: string; text: string 
     .sort((a, b) => a.text.localeCompare(b.text));
 }
 
+/** Flags a money credit about to go unused: more than $50 left within 5 days of expiry.
+ * Every session sees it, so any of them can spend it; outside that window nothing is added. */
+function expiringCreditSegments(rows: Observation[], now: Date): string[] {
+  return rows.flatMap((item) => {
+    const left = item.quantity?.remaining ?? 0;
+    const days = item.resets_at ? (Date.parse(item.resets_at) - now.getTime()) / 86_400_000 : Number.NaN;
+    if (item.metadata?.currency !== "USD" || item.freshness !== "fresh" || left <= 50 || !(days > 0 && days <= 5)) return [];
+    return [`${sanitizeName(item.principal_id)} up to $${Math.floor(left)} credit expires ${expiryDay(item.resets_at)} (in ${Math.ceil(days)}d)`];
+  });
+}
+
 function segment(account: AgentLineAccount): string {
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
@@ -204,7 +215,7 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)]), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...[...byPrincipal.values()].flatMap((rows) => expiringCreditSegments(rows, now)), ...unconfirmed.map((item) => item.text)]), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

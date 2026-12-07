@@ -133,6 +133,12 @@ export async function credentialCheck(account: Account, grantsNeeded: Map<string
       ? check("OK", `principal ${account.name} credential`, `${label} present (${kimiPath})`, "no action needed")
       : check("FAIL", `principal ${account.name} credential`, shared ? `${label} is readable by group or other (${kimiPath})` : `missing or unsafe ${label} (${kimiPath})`, fix);
   }
+  if (account.vendor === "anthropic-api") {
+    // No credential at all: the operator's balance file, which the adapter reads and nothing else.
+    return (await doctorFileStatus(account.location)) === "present"
+      ? check("OK", `principal ${account.name} balance file`, `present (${account.location})`, "no action needed")
+      : check("FAIL", `principal ${account.name} balance file`, `missing balance file (${account.location})`, "write balance_usd, as_of, expires and spend_log there; see docs/vendors.md");
+  }
   const path = credentialPath(account.vendor, account.location);
   // Off macOS the Claude login lives in this file, which Claude Code also fills with MCP tokens
   // before any login: a file with no claudeAiOauth token is logged out, not a present credential.

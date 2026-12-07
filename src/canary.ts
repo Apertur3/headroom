@@ -258,7 +258,7 @@ export async function runLaneCanary(store: HeadroomStore, options: CanaryOptions
 /** A principal must have a stale lane this long before a human is told. */
 export const HUMAN_ALERT_AFTER_MS = 24 * 3_600_000;
 const HUMAN_STATE_PREFIX = "canary:human:";
-const VENDOR_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude", antigravity: "Antigravity", gemini: "Gemini", grok: "Grok", kimi: "Kimi" };
+const VENDOR_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude", antigravity: "Antigravity", gemini: "Gemini", grok: "Grok", kimi: "Kimi", "anthropic-api": "Anthropic API" };
 
 export interface HumanStaleAlert {
   id: string;
