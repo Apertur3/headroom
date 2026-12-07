@@ -140,7 +140,7 @@ export async function credentialCheck(account: Account, grantsNeeded: Map<string
     const [reading] = await observeApiCredit(account);
     return reading?.freshness === "fresh"
       ? check("OK", `principal ${account.name} balance file`, `readable (${account.location}); ${moneyCreditText(reading)}`, "no action needed")
-      : check("FAIL", `principal ${account.name} balance file`, `${reading?.reason ?? "no reading"} (${account.location})`, "write balance_usd, as_of, expires and spend_log there; see docs/vendors.md");
+      : check("FAIL", `principal ${account.name} balance file`, `${reading?.reason ?? "no reading"} (${account.location})`, "write balance_usd, as_of, expires and spend_logs there; see docs/vendors.md");
   }
   const path = credentialPath(account.vendor, account.location);
   // Off macOS the Claude login lives in this file, which Claude Code also fills with MCP tokens

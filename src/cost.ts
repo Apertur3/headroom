@@ -158,6 +158,6 @@ export function moneyCreditText(observation: Pick<Observation, "quantity" | "res
   const date = observation.resets_at ? new Date(observation.resets_at) : undefined;
   const day = date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(date) : undefined;
   if (creditsLapsed(observation, now)) return `${left} credit expired${day ? ` ${day}` : ""}`;
-  const split = (observation.metadata?.spend_split ?? []).map((item) => `${item.name} $${item.spent_usd.toFixed(2)}${item.share_usd === undefined ? "" : ` of $${item.share_usd.toFixed(0)}`}`);
+  const split = (observation.metadata?.spend_split ?? []).map((item) => `${item.name} $${item.spent_usd.toFixed(2)}${item.share_usd === undefined ? "" : ` of $${+item.share_usd.toFixed(2)}`}`);
   return `up to ${left} credit left${day ? ` (expires ${day})` : ""}${split.length ? `; spent: ${split.join(", ")}` : ""}`;
 }

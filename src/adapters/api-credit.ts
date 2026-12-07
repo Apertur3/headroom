@@ -45,6 +45,7 @@ function parseGrant(text: string): Grant {
   const instant = (key: string): string => { try { return parseCreditExpiry(String(value[key])); } catch { throw new CreditFileError(`${key} must be a real date: YYYY-MM-DD or an ISO instant`); } };
   const balance = number("balance_usd");
   const limit = value.grant_usd === undefined ? balance : number("grant_usd");
+  if (value.spend_log !== undefined) throw new CreditFileError("spend_log was replaced by spend_logs: a list of {name, path}");
   const raw = value.spend_logs === undefined ? [] : value.spend_logs;
   if (!Array.isArray(raw)) throw new CreditFileError("spend_logs must be a list");
   const logs = raw.map((entry: unknown): SpendLog => {
@@ -52,6 +53,8 @@ function parseGrant(text: string): Grant {
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
     return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true };
   });
+  // One file listed twice would count its charges twice.
+  if (new Set(logs.map((log) => log.path)).size !== logs.length || new Set(logs.map((log) => log.name)).size !== logs.length) throw new CreditFileError("each spend log needs its own name and its own file");
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
 
@@ -111,7 +114,7 @@ export async function observeApiCredit(account: ProviderAccount, now = new Date(
     const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
     const remaining = Math.max(0, Math.round((grant.balance - spent) * 100) / 100);
     const at = now.toISOString();
-    return [{ principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1", ...(split.length > 1 ? { metadata: { spend_split: split } } : {}) }];
+    return [{ principal_id: account.name, meter_id: `${account.name}:usd`, window: { kind: "count", minutes: null, enforcement: "hard" }, quantity: { used: Math.round((grant.limit - remaining) * 100) / 100, limit: grant.limit, remaining, unit: "usd" }, resets_at: grant.expires, observed_at: at, fetched_at: at, source: SOURCE, truth: "estimated", freshness: "fresh", confidence: 0.8, adapter_version: "native-ts", upstream_schema_version: "api-credit-1", ...(split.length ? { metadata: { spend_split: split } } : {}) }];
   } catch (error: unknown) {
     return [failed(account, error instanceof CreditFileError ? error.message : "API credit reading failed", now)];
   }

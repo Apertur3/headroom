@@ -67,6 +67,20 @@ describe("api credit adapter", () => {
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
   });
 
+  it("rejects the old single spend_log, a repeated file and a repeated name; keeps a one-log breakdown and fractional shares", async () => {
+    const { account, dir } = await setup({ spend_logs: undefined });
+    const set = async (extra: Record<string, unknown>) => writeFile(account.location, JSON.stringify({ balance_usd: 200, as_of: "2000-01-01T00:00:00Z", expires: "2027-01-01T18:36:00Z", ...extra }));
+    await writeFile(join(dir, "a.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    await set({ spend_log: join(dir, "a.tsv") });
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend_log was replaced by spend_logs: a list of {name, path}" });
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "a.tsv") }] });
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own name and its own file" });
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv"), share_usd: 99.5 }] });
+    const [one] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
+    expect(one!.metadata!.spend_split).toEqual([{ name: "a", spent_usd: 10.5, share_usd: 99.5 }]);
+    expect(formatMeters([one!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("spent: a $10.50 of $99.5");
+  });
+
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {
     const { account, dir } = await setup({}, LOG);
     await symlink(join(dir, "grant.json"), join(dir, "link.json"));
@@ -132,26 +146,30 @@ describe("api credit adapter", () => {
     const root = await mkdtemp(join(tmpdir(), "api-credit-clear-"));
     temporary.push(root);
     const store = await HeadroomStore.open(join(root, ".headroom"));
-    const { account } = await setup({ spend_logs: undefined });
-    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
-    store.clearManualCredits("anthropic-api", new Date("2026-12-07T20:01:00Z"));
-    expect(store.latestPerWindow("anthropic-api:usd")).toHaveLength(1);
+    try {
+      const { account } = await setup({ spend_logs: undefined });
+      store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
+      store.clearManualCredits("anthropic-api", new Date("2026-12-07T20:01:00Z"));
+      expect(store.latestPerWindow("anthropic-api:usd")).toHaveLength(1);
+    } finally { store.close(); }
   });
 
   it("never becomes a banked reset: no events, not in the credits list, and a later failure never serves the old balance", async () => {
     const root = await mkdtemp(join(tmpdir(), "api-credit-store-"));
     temporary.push(root);
     const store = await HeadroomStore.open(join(root, ".headroom"));
-    const { account, dir } = await setup({ balance_usd: 190, as_of: "2000-01-01T00:00:00Z" }, "time\tcost_usd\n");
-    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
-    await writeFile(join(dir, "costs.tsv"), "time\tcost_usd\n2026-12-07 20:30:00\t10.50\n");
-    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T21:00:00Z")));
-    expect(store.events("2000-01-01T00:00:00Z").filter((event) => ["free_reset_used", "free_reset_granted", "credits_changed"].includes(event.kind))).toEqual([]);
-    expect(store.credits()).toEqual([]);
-    await writeFile(join(dir, "grant.json"), "{}");
-    store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T22:00:00Z")));
-    // A broken file must never keep serving the last good balance as current. (The store hides a count meter
-    // whose newest poll failed rather than showing a failed row; doctor and the daemon's source failures say why.)
-    expect(store.latestPerWindow("anthropic-api:usd").filter((row) => row.freshness === "fresh")).toEqual([]);
+    try {
+      const { account, dir } = await setup({ balance_usd: 190, as_of: "2000-01-01T00:00:00Z" }, "time\tcost_usd\n");
+      store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T20:00:00Z")));
+      await writeFile(join(dir, "costs.tsv"), "time\tcost_usd\n2026-12-07 20:30:00\t10.50\n");
+      store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T21:00:00Z")));
+      expect(store.events("2000-01-01T00:00:00Z").filter((event) => ["free_reset_used", "free_reset_granted", "credits_changed"].includes(event.kind))).toEqual([]);
+      expect(store.credits()).toEqual([]);
+      await writeFile(join(dir, "grant.json"), "{}");
+      store.insertPoll(await observeApiCredit(account, new Date("2026-12-07T22:00:00Z")));
+      // A broken file must never keep serving the last good balance as current. (The store hides a count meter
+      // whose newest poll failed rather than showing a failed row; doctor and the daemon's source failures say why.)
+      expect(store.latestPerWindow("anthropic-api:usd").filter((row) => row.freshness === "fresh")).toEqual([]);
+    } finally { store.close(); }
   });
 });
