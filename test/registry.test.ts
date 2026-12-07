@@ -98,6 +98,9 @@ describe("rediscovery keeps an API-credit account", () => {
       await writeDiscoveredAccounts([{ name: "claude-main", vendor: "claude", location: "~/.claude", adapter: "native-ts" }]);
       const accounts = await readAccounts();
       expect(accounts.map((account) => account.name).sort()).toEqual(["anthropic-api", "claude-main"]);
+      // No engine can read a balance file, so a configured engine adapter is read as native-ts.
+      await writeFile(accountsPath(), ['[[accounts]]', 'name = "anthropic-api"', 'vendor = "anthropic-api"', 'location = "~/.headroom/credit.json"', 'adapter = "engine"', ''].join("\n"));
+      await expect(readAccounts()).resolves.toEqual([expect.objectContaining({ name: "anthropic-api", adapter: "native-ts" })]);
     } finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; await rm(root, { recursive: true, force: true }); }
   });
 });
