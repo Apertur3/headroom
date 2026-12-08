@@ -107,13 +107,18 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
 
 /** The whole reading gets a deadline: a log on an unmounted or sleeping drive, or a file swapped for a pipe,
  * can block an open indefinitely, and the daemon publishes nothing from a poll until every adapter returns. */
-const inflight = new Map<string, Promise<Observation[]>>();
+const inflight = new Map<string, { started: number; reading: Promise<Observation[]> }>();
+const RETRY_AFTER_MS = 10 * 60_000;
 
 export async function observeApiCredit(account: ProviderAccount, now = new Date(), timeoutMs = 15_000, read = readCredit): Promise<Observation[]> {
   // One read per account at a time: a stuck open holds a worker thread, so a new poll must not stack another behind it.
-  if (inflight.has(account.name)) return [failed(account, "the previous API credit read is still running (is the drive mounted?)", now)];
-  const reading = read(account, now).finally(() => { inflight.delete(account.name); });
-  inflight.set(account.name, reading);
+  // A read that is still stuck after ten minutes is given up on, so a fixed file or a remounted drive is read again.
+  const earlier = inflight.get(account.name);
+  if (earlier && Date.now() - earlier.started < RETRY_AFTER_MS) return [failed(account, "the previous API credit read is still running (is the drive mounted?)", now)];
+  const reading = read(account, now);
+  const entry = { started: Date.now(), reading };
+  inflight.set(account.name, entry);
+  void reading.then(() => undefined, () => undefined).finally(() => { if (inflight.get(account.name) === entry) inflight.delete(account.name); });
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<Observation[]>((resolveDeadline) => { timer = setTimeout(() => resolveDeadline([failed(account, "API credit files took too long to read (is the drive mounted?)", now)]), timeoutMs); });
   try { return await Promise.race([reading, deadline]); } finally { clearTimeout(timer); }

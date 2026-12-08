@@ -1,7 +1,7 @@
 import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loggedSpend, observeApiCredit } from "../src/adapters/api-credit.js";
 import { buildAgentLine } from "../src/agent-line.js";
 import { defaultPolicy } from "../src/policy.js";
@@ -112,6 +112,10 @@ describe("api credit adapter", () => {
     expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
     // The stuck read is still running, so the next poll does not stack a second one behind it.
     expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "the previous API credit read is still running (is the drive mounted?)" });
+    // A read stuck for over ten minutes is given up on, so the next poll reads again.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ reason: "API credit files took too long to read (is the drive mounted?)" });
+    clock.mockRestore();
     release();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log main not found" }); // reads normally again
