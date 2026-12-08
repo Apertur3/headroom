@@ -24,7 +24,7 @@ const GRANT_MAX_BYTES = 64 * 1024;
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 const HOUR_MS = 3_600_000;
 
-interface SpendLog { name: string; path: string; share?: number; optional: boolean }
+interface SpendLog { name: string; path: string; share?: number; optional: boolean; sharedFolder: boolean }
 interface Grant { balance: number; asOf: number; expires: string; limit: number; logs: SpendLog[] }
 
 /** A fixed message per failure: a bad file is never quoted back, because the
@@ -51,7 +51,7 @@ function parseGrant(text: string): Grant {
   const logs = raw.map((entry: unknown): SpendLog => {
     const item = entry as Record<string, unknown> | null;
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
-    return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true };
+    return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true, sharedFolder: item.shared_folder === true };
   });
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
@@ -90,10 +90,10 @@ export function loggedSpend(text: string, since: number): number {
 }
 
 /** `guardFolder` holds the folder chain to the same bar as Headroom's own home: nothing above it group or
- * world writable. It is for the balance file only. A spend log is read-only input that can do no more than
- * lower a displayed balance, and it often sits on an external drive that is group writable (staff), so it
- * gets the file checks (regular file, no symlink, bounded) without the folder bar. */
-async function safeRead(path: string, maxBytes: number, what: string, guardFolder = false): Promise<{ text: string; resolved: string }> {
+ * world writable. It is the default for every file. A spend log on an external drive (group writable by
+ * default on macOS) can be allowed with `"shared_folder": true` on that log: the operator accepts that
+ * another user of the drive could swap the file, which can only change a displayed balance. */
+async function safeRead(path: string, maxBytes: number, what: string, guardFolder = true): Promise<{ text: string; resolved: string }> {
   try {
     // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the checks never saw.
     const resolved = join(await realpath(dirname(path)), basename(path));
@@ -101,17 +101,17 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
     return { text: await readBoundedRegularFile(resolved, maxBytes), resolved };
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
-    throw new CreditFileError(code === "ENOENT" ? `${what} not found` : `${what} is not a plain readable file in a safe folder`);
+    throw new CreditFileError(code === "ENOENT" ? `${what} not found` : `${what} is not a plain readable file in a safe folder${what.startsWith("spend log") ? ' (a log on an external drive needs "shared_folder": true)' : ""}`);
   }
 }
 
 export async function observeApiCredit(account: ProviderAccount, now = new Date()): Promise<Observation[]> {
   try {
-    const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file", true)).text);
+    const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
     const split = [];
     const seen = new Set<string>();
     for (const log of grant.logs) {
-      const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
+      const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
       // The same file under two spellings (./, a symlinked folder) would count its charges twice. The path compared is the one just read.
       if (read && seen.has(read.resolved)) throw new CreditFileError("each spend log needs its own file");
       if (read) seen.add(read.resolved);

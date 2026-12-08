@@ -1,4 +1,3 @@
-import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -236,9 +235,7 @@ export async function readBoundedRegularFile(path: string, maxBytes: number = SA
   const info = await lstat(path);
   if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Refusing symlink or non-regular file: ${path}`);
   if (info.size > maxBytes) throw new Error(`Refusing oversized file (${info.size} > ${maxBytes} bytes): ${path}`);
-  // O_NOFOLLOW (absent on Windows): a symlink swapped in after the lstat above fails the open instead of being followed.
-  // O_NONBLOCK: a pipe swapped in there opens at once and is refused by the fstat below, instead of blocking the open.
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const handle = await open(path, "r");
   try {
     const opened = await handle.stat();
     if (opened.isSymbolicLink() || !opened.isFile() || opened.size > maxBytes) throw new Error(`Refusing unsafe file after open: ${path}`);

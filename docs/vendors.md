@@ -574,7 +574,8 @@ adapter = "native-ts"
 `spend_logs` is optional: one or more tab-separated files, each with a header holding `time` (local time) and
 `cost_usd`, for a grant that several tools share. Every row dated after `as_of` is subtracted, and status shows the
 split (`spent: scribe $10.50 of $100, modinus $4.25 of $100`). A log marked `optional` that does not exist yet counts
-as $0; once it exists it must read. A log that is missing, or has a row Headroom cannot read, fails the reading
+as $0; once it exists it must read. A log in a folder that other users can write to (a macOS external drive) is refused
+unless that entry says `"shared_folder": true`. A log that is missing, or has a row Headroom cannot read, fails the reading
 (`headroom doctor` says why) instead of handing spent dollars back. Spend that is not in the log is invisible, so status reads
 `up to $189.49 credit left (expires Jan 1)`: the true balance can only be lower. After the expiry date
 it reads `expired`; Headroom never assumes the next grant arrived, so write a new reading when it does.
