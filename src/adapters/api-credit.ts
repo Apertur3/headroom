@@ -107,10 +107,16 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
 
 /** The whole reading gets a deadline: a log on an unmounted or sleeping drive, or a file swapped for a pipe,
  * can block an open indefinitely, and the daemon publishes nothing from a poll until every adapter returns. */
-export async function observeApiCredit(account: ProviderAccount, now = new Date(), timeoutMs = 15_000): Promise<Observation[]> {
+const inflight = new Map<string, Promise<Observation[]>>();
+
+export async function observeApiCredit(account: ProviderAccount, now = new Date(), timeoutMs = 15_000, read = readCredit): Promise<Observation[]> {
+  // One read per account at a time: a stuck open holds a worker thread, so a new poll must not stack another behind it.
+  if (inflight.has(account.name)) return [failed(account, "the previous API credit read is still running (is the drive mounted?)", now)];
+  const reading = read(account, now).finally(() => { inflight.delete(account.name); });
+  inflight.set(account.name, reading);
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<Observation[]>((resolveDeadline) => { timer = setTimeout(() => resolveDeadline([failed(account, "API credit files took too long to read (is the drive mounted?)", now)]), timeoutMs); });
-  try { return await Promise.race([readCredit(account, now), deadline]); } finally { clearTimeout(timer); }
+  try { return await Promise.race([reading, deadline]); } finally { clearTimeout(timer); }
 }
 
 async function readCredit(account: ProviderAccount, now: Date): Promise<Observation[]> {

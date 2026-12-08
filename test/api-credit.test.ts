@@ -107,7 +107,14 @@ describe("api credit adapter", () => {
 
   it("gives up after its deadline instead of holding up the poll", async () => {
     const { account } = await setup({});
-    expect((await observeApiCredit(account, new Date(), 0))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
+    let release: () => void = () => {};
+    const stuck = () => new Promise<never[]>((resolve) => { release = () => resolve([]); }); // a read that never returns until released
+    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
+    // The stuck read is still running, so the next poll does not stack a second one behind it.
+    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "the previous API credit read is still running (is the drive mounted?)" });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log main not found" }); // reads normally again
   });
 
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {
