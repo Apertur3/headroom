@@ -105,7 +105,15 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
   }
 }
 
-export async function observeApiCredit(account: ProviderAccount, now = new Date()): Promise<Observation[]> {
+/** The whole reading gets a deadline: a log on an unmounted or sleeping drive, or a file swapped for a pipe,
+ * can block an open indefinitely, and the daemon publishes nothing from a poll until every adapter returns. */
+export async function observeApiCredit(account: ProviderAccount, now = new Date(), timeoutMs = 15_000): Promise<Observation[]> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<Observation[]>((resolveDeadline) => { timer = setTimeout(() => resolveDeadline([failed(account, "API credit files took too long to read (is the drive mounted?)", now)]), timeoutMs); });
+  try { return await Promise.race([readCredit(account, now), deadline]); } finally { clearTimeout(timer); }
+}
+
+async function readCredit(account: ProviderAccount, now: Date): Promise<Observation[]> {
   try {
     const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
     const split = [];

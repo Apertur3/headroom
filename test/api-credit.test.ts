@@ -105,6 +105,11 @@ describe("api credit adapter", () => {
     expect((await observeApiCredit({ ...account, location: join(shared, "grant.json") }))[0]).toMatchObject({ freshness: "failed", reason: "balance file is not a plain readable file in a safe folder" });
   });
 
+  it("gives up after its deadline instead of holding up the poll", async () => {
+    const { account } = await setup({});
+    expect((await observeApiCredit(account, new Date(), 0))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
+  });
+
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {
     const { account, dir } = await setup({}, LOG);
     await symlink(join(dir, "grant.json"), join(dir, "link.json"));
