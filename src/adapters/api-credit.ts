@@ -83,9 +83,9 @@ export function loggedSpend(text: string, since: number): number {
     const at = localInstant(cells[time] ?? "");
     const amount = /^-?\d+(?:\.\d+)?$/.test(cells[cost] ?? "") ? Number(cells[cost]) : Number.NaN;
     if (!Number.isFinite(at) || !Number.isFinite(amount)) throw new CreditFileError(`spend log row ${index + 2} has no readable time or cost_usd`);
-    // A correction (negative) only takes back spend already counted after as_of: it may reverse a row dated before the
-    // reading, which the reading already reflects, so the running total never drops below zero.
-    if (at > since) total = Math.max(0, total + amount);
+    // A negative row is a correction of some earlier row, and a correction cannot be tied to a charge counted after as_of
+    // (it may reverse a row the reading already reflects), so it is read but not subtracted: the balance can only read lower.
+    if (at > since) total += Math.max(0, amount);
   });
   return Math.round(total * 1e6) / 1e6;
 }

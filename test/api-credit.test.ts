@@ -174,14 +174,12 @@ describe("api credit adapter", () => {
     expect(() => loggedSpend("time\tcost_usd\n2026-12-07 12:00\t75\n", since)).toThrow(/row 2/);
   });
 
-  it("subtracts a correction row but never counts a log below zero spent", () => {
+  it("reads a correction row (negative cost) without subtracting it", () => {
     const since = Date.parse("2026-12-07T00:00:00Z");
-    const log = "time\tstep\tcost_usd\n2026-12-08 15:00:00\tsession\t29.50\n2026-12-08 15:30:00\tCORRECTION counted twice\t-4.25\n";
-    expect(loggedSpend(log, since)).toBe(25.25);
-    expect(loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t-4.25\n", since)).toBe(0);
+    // A correction cannot be tied to a charge counted after the reading, so it never lowers the spend (the balance can only read lower).
+    expect(loggedSpend("time\tstep\tcost_usd\n2026-12-08 15:00:00\tsession\t29.50\n2026-12-08 15:30:00\tCORRECTION counted twice\t-4.25\n", since)).toBe(29.5);
+    expect(loggedSpend("time\tcost_usd\n2026-12-06 11:00:00\t8.50\n2026-12-08 13:00:00\t10\n2026-12-08 14:00:00\t-4.25\n", since)).toBe(10);
     expect(() => loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t--4\n", since)).toThrow(/row 2/);
-    // A correction dated after the reading cannot erase unrelated later spend: it only reverses spend already counted since.
-    expect(loggedSpend("time\tcost_usd\n2026-12-08 13:00:00\t-4.25\n2026-12-08 14:00:00\t10\n", since)).toBe(10);
   });
 
   it("counts a charge in the repeated hour of a clock change", async () => {
