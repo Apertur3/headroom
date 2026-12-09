@@ -1,4 +1,4 @@
-import { chmod, copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { loggedSpend, observeApiCredit } from "../src/adapters/api-credit.js";
 import { buildAgentLine } from "../src/agent-line.js";
 import { defaultPolicy } from "../src/policy.js";
 import { formatMeters } from "../src/status-view.js";
+import { readBoundedRegularFile } from "../src/security.js";
 import { HeadroomStore } from "../src/store.js";
 import type { ProviderAccount } from "../src/types.js";
 
@@ -80,13 +81,15 @@ describe("api credit adapter", () => {
     if (process.platform !== "win32") { // Windows folds "missing/.." away before looking, so the path is not absent there
       // An optional log whose folder is absent (an unmounted drive) fails: it must not read as zero spend.
       await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv`, optional: true }] });
-      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log b folder is missing (is the drive mounted?)" });
+      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "optional spend log b must be on the same drive as the balance file" });
     }
     await link(join(dir, "a.tsv"), join(dir, "hard.tsv")); // a hard link is the same file under another name
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "hard.tsv") }] });
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
-    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv"), optional: true, shared_folder: true }] }); // an unmounted drive must not read as no spend
-    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("cannot be optional") });
+    if (process.platform !== "win32") { // an optional log on another drive could be an unmounted drive's empty mount point
+      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: "/dev/costs.tsv", optional: true }] });
+      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "optional spend log b must be on the same drive as the balance file" });
+    }
     if (process.platform === "darwin") { // the default macOS volume ignores case, so two spellings are one file
       await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "A.TSV") }] });
       expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
@@ -146,6 +149,19 @@ describe("api credit adapter", () => {
       await vi.advanceTimersByTimeAsync(0);
     } finally { vi.useRealTimers(); }
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log main not found" }); // reads normally again
+  });
+
+  it("reads a whole file even when the filesystem returns it in pieces", async () => {
+    const { dir } = await setup({});
+    const file = join(dir, "pieces.tsv");
+    await writeFile(file, "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    const probe = await open(file);
+    const proto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const real = proto.read;
+    vi.spyOn(proto, "read").mockImplementation(function (this: unknown, buffer: unknown, offset: unknown, length: unknown, position: unknown) { return real.call(this, buffer, offset, Math.min(Number(length), 4), position); });
+    expect(await readBoundedRegularFile(file, 4096)).toBe("time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    vi.restoreAllMocks();
   });
 
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {

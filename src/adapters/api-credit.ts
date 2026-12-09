@@ -51,7 +51,6 @@ function parseGrant(text: string): Grant {
   const logs = raw.map((entry: unknown): SpendLog => {
     const item = entry as Record<string, unknown> | null;
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
-    if (item.optional === true && item.shared_folder === true) throw new CreditFileError("a shared_folder log cannot be optional: an unmounted drive would read as no spend");
     return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true, sharedFolder: item.shared_folder === true };
   });
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
@@ -131,12 +130,19 @@ export async function observeApiCredit(account: ProviderAccount, now = new Date(
   try { return await Promise.race([reading, deadline]); } finally { clearTimeout(timer); }
 }
 
+async function sameDrive(a: string, b: string): Promise<boolean> {
+  try { return (await stat(a)).dev === (await stat(b)).dev; } catch { return false; }
+}
+
 async function readCredit(account: ProviderAccount, now: Date): Promise<Observation[]> {
   try {
     const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
     const split = [];
     const seen = new Set<string>();
     for (const log of grant.logs) {
+      // "Does not exist yet" is only believable on the balance file's own drive: on another drive it could be an unmounted
+      // one whose empty mount point is left behind, and that would hand the spent dollars back.
+      if (log.optional && !(await sameDrive(dirname(log.path), dirname(account.location)))) throw new CreditFileError(`optional spend log ${log.name} must be on the same drive as the balance file`);
       const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
       // The same file under two names (a spelling, a hard link) would count its charges twice, so files are compared by identity.
       if (read && seen.has(read.id)) throw new CreditFileError("each spend log needs its own file");
