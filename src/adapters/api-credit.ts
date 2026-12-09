@@ -83,10 +83,11 @@ export function loggedSpend(text: string, since: number): number {
     const at = localInstant(cells[time] ?? "");
     const amount = /^-?\d+(?:\.\d+)?$/.test(cells[cost] ?? "") ? Number(cells[cost]) : Number.NaN;
     if (!Number.isFinite(at) || !Number.isFinite(amount)) throw new CreditFileError(`spend log row ${index + 2} has no readable time or cost_usd`);
-    if (at > since) total += amount;
+    // A correction (negative) only takes back spend already counted after as_of: it may reverse a row dated before the
+    // reading, which the reading already reflects, so the running total never drops below zero.
+    if (at > since) total = Math.max(0, total + amount);
   });
-  // A negative row is a correction of an earlier row (a ledger entry), but a log never gives back more than it spent.
-  return Math.max(0, Math.round(total * 1e6) / 1e6);
+  return Math.round(total * 1e6) / 1e6;
 }
 
 /** `guardFolder` holds the folder chain to the same bar as Headroom's own home: nothing above it group or

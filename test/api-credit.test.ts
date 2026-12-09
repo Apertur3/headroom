@@ -180,6 +180,8 @@ describe("api credit adapter", () => {
     expect(loggedSpend(log, since)).toBe(25.25);
     expect(loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t-4.25\n", since)).toBe(0);
     expect(() => loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t--4\n", since)).toThrow(/row 2/);
+    // A correction dated after the reading cannot erase unrelated later spend: it only reverses spend already counted since.
+    expect(loggedSpend("time\tcost_usd\n2026-12-08 13:00:00\t-4.25\n2026-12-08 14:00:00\t10\n", since)).toBe(10);
   });
 
   it("counts a charge in the repeated hour of a clock change", async () => {
