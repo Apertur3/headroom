@@ -94,9 +94,12 @@ export function loggedSpend(text: string, since: number): number {
  * default on macOS) can be allowed with `"shared_folder": true` on that log: the operator accepts that
  * another user of the drive could swap the file, which can only change a displayed balance. */
 async function safeRead(path: string, maxBytes: number, what: string, guardFolder = true): Promise<{ text: string; resolved: string }> {
+  // A missing folder (an unmounted drive) is not "file not found": an optional log must not read as zero spend then.
+  const folder = await realpath(dirname(path)).catch(() => undefined);
+  if (folder === undefined) throw new CreditFileError(`${what} folder is missing (is the drive mounted?)`);
   try {
     // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the checks never saw.
-    const resolved = join(await realpath(dirname(path)), basename(path));
+    const resolved = join(folder, basename(path));
     if (guardFolder) await assertSafeAncestry(dirname(resolved));
     return { text: await readBoundedRegularFile(resolved, maxBytes), resolved };
   } catch (error: unknown) {
@@ -132,8 +135,11 @@ async function readCredit(account: ProviderAccount, now: Date): Promise<Observat
     for (const log of grant.logs) {
       const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
       // The same file under two spellings (./, a symlinked folder) would count its charges twice. The path compared is the one just read.
-      if (read && seen.has(read.resolved)) throw new CreditFileError("each spend log needs its own file");
-      if (read) seen.add(read.resolved);
+      // Compared case-folded: a case-insensitive drive reads cost.tsv and COST.tsv as one file. (A case-sensitive drive
+      // with two such files is refused too, which is the safe side for an upper bound.)
+      const key = read?.resolved.toLowerCase();
+      if (key !== undefined && seen.has(key)) throw new CreditFileError("each spend log needs its own file");
+      if (key !== undefined) seen.add(key);
       split.push({ name: log.name, spent_usd: read === undefined ? 0 : loggedSpend(read.text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
     }
     const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
