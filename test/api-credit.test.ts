@@ -107,19 +107,23 @@ describe("api credit adapter", () => {
 
   it("gives up after its deadline instead of holding up the poll", async () => {
     const { account } = await setup({});
-    let release: () => void = () => {};
-    const stuck = () => new Promise<never[]>((resolve) => { release = () => resolve([]); }); // a read that never returns until released
-    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
-    // The stuck read is still running, so the next poll does not stack a second one behind it.
-    // Even much later, no second read is stacked behind the stuck one: it would hold another fs worker thread.
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
-    let started = 0;
-    const counting = () => { started += 1; return stuck(); };
-    expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("still running") });
-    expect(started).toBe(0);
-    clock.mockRestore();
-    release();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let release: () => void = () => {};
+      const stuck = () => new Promise<never[]>((resolve) => { release = () => resolve([]); }); // a read that never returns until released
+      const first = observeApiCredit(account, new Date(), 5, stuck);
+      await vi.advanceTimersByTimeAsync(5);
+      expect((await first)[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
+      // The stuck read is still running, so no later poll stacks a second one behind it: it would hold another fs worker thread.
+      let started = 0;
+      const counting = () => { started += 1; return stuck(); };
+      expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("still running") });
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ reason: expect.stringContaining("still running") });
+      expect(started).toBe(0);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally { vi.useRealTimers(); }
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log main not found" }); // reads normally again
   });
 
