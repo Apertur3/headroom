@@ -5,13 +5,12 @@
  *
  * File (`location` of the account):
  *   { "balance_usd": 199.99, "as_of": "<ISO instant>", "expires": "<ISO instant>",
- *     "grant_usd": 200, "spend_logs": [{ "name": "one", "path": "~/costs.tsv", "share_usd": 100, "optional": true }] }
+ *     "grant_usd": 200, "spend_logs": [{ "name": "one", "path": "~/costs.tsv", "share_usd": 100 }] }
  * Each log is tab-separated with a header holding `time` (local time) and
  * `cost_usd`; several logs share one grant and are shown as a split. Spend made
  * outside the logs is invisible, so the balance is an upper bound: "at least this
  * much is left" is the honest reading. A log that is missing or has an unreadable
- * row fails the reading instead of quietly handing spent dollars back, except a
- * log marked `optional` that does not exist yet (once it exists it must read). */
+ * row fails the reading instead of quietly handing spent dollars back. */
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
@@ -24,7 +23,7 @@ const GRANT_MAX_BYTES = 64 * 1024;
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 const HOUR_MS = 3_600_000;
 
-interface SpendLog { name: string; path: string; share?: number; optional: boolean; sharedFolder: boolean }
+interface SpendLog { name: string; path: string; share?: number; sharedFolder: boolean }
 interface Grant { balance: number; asOf: number; expires: string; limit: number; logs: SpendLog[] }
 
 /** A fixed message per failure: a bad file is never quoted back, because the
@@ -51,7 +50,7 @@ function parseGrant(text: string): Grant {
   const logs = raw.map((entry: unknown): SpendLog => {
     const item = entry as Record<string, unknown> | null;
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
-    return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true, sharedFolder: item.shared_folder === true };
+    return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), sharedFolder: item.shared_folder === true };
   });
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
 }
@@ -94,7 +93,7 @@ export function loggedSpend(text: string, since: number): number {
  * default on macOS) can be allowed with `"shared_folder": true` on that log: the operator accepts that
  * another user of the drive could swap the file, which can only change a displayed balance. */
 async function safeRead(path: string, maxBytes: number, what: string, guardFolder = true): Promise<{ text: string; id: string }> {
-  // A missing folder (an unmounted drive) is not "file not found": an optional log must not read as zero spend then.
+  // A missing folder (an unmounted drive) fails the reading: a log that cannot be read never counts as no spend.
   const folder = await realpath(dirname(path)).catch(() => undefined);
   if (folder === undefined) throw new CreditFileError(`${what} folder is missing (is the drive mounted?)`);
   try {
@@ -130,24 +129,17 @@ export async function observeApiCredit(account: ProviderAccount, now = new Date(
   try { return await Promise.race([reading, deadline]); } finally { clearTimeout(timer); }
 }
 
-async function sameDrive(a: string, b: string): Promise<boolean> {
-  try { return (await stat(a)).dev === (await stat(b)).dev; } catch { return false; }
-}
-
 async function readCredit(account: ProviderAccount, now: Date): Promise<Observation[]> {
   try {
     const grant = parseGrant((await safeRead(account.location, GRANT_MAX_BYTES, "balance file")).text);
     const split = [];
     const seen = new Set<string>();
     for (const log of grant.logs) {
-      // "Does not exist yet" is only believable on the balance file's own drive: on another drive it could be an unmounted
-      // one whose empty mount point is left behind, and that would hand the spent dollars back.
-      if (log.optional && !(await sameDrive(dirname(log.path), dirname(account.location)))) throw new CreditFileError(`optional spend log ${log.name} must be on the same drive as the balance file`);
-      const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
+      const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder);
       // The same file under two names (a spelling, a hard link) would count its charges twice, so files are compared by identity.
-      if (read && seen.has(read.id)) throw new CreditFileError("each spend log needs its own file");
-      if (read) seen.add(read.id);
-      split.push({ name: log.name, spent_usd: read === undefined ? 0 : loggedSpend(read.text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
+      if (seen.has(read.id)) throw new CreditFileError("each spend log needs its own file");
+      seen.add(read.id);
+      split.push({ name: log.name, spent_usd: loggedSpend(read.text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
     }
     const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
     const remaining = Math.max(0, Math.round((grant.balance - spent) * 100) / 100);

@@ -50,7 +50,7 @@ describe("api credit adapter", () => {
     expect(() => loggedSpend("time\n", 0)).toThrow(/cost_usd/);
   });
 
-  it("sums two logs against a shared grant and shows the split; an optional log that does not exist yet counts nothing", async () => {
+  it("sums two logs against a shared grant and shows the split; a log that does not exist fails the reading", async () => {
     const { account, dir } = await setup({ as_of: "2000-01-01T00:00:00Z", spend_logs: undefined });
     await writeFile(join(dir, "a.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
@@ -59,12 +59,10 @@ describe("api credit adapter", () => {
     const [row] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(row!.quantity!.remaining).toBe(185.25);
     expect(formatMeters([row!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("up to $185.25 credit left (expires Jan 1); spent: scribe $10.50 of $100, modinus $4.25 of $100");
-    await set([{ name: "scribe", path: join(dir, "a.tsv"), share_usd: 100 }, { name: "modinus", path: join(dir, "missing.tsv"), share_usd: 100, optional: true }]);
-    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
     await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "missing.tsv") }]);
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log modinus not found" });
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\nnot a time\t1\n");
-    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "b.tsv"), optional: true }]);
+    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "b.tsv") }]);
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
   });
 
@@ -79,17 +77,12 @@ describe("api credit adapter", () => {
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/./a.tsv` }] }); // the same file spelled another way
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
     if (process.platform !== "win32") { // Windows folds "missing/.." away before looking, so the path is not absent there
-      // An optional log whose folder is absent (an unmounted drive) fails: it must not read as zero spend.
-      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv`, optional: true }] });
-      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "optional spend log b must be on the same drive as the balance file" });
+      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv` }] }); // an absent folder (an unmounted drive) fails: it never reads as no spend
+      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log b folder is missing (is the drive mounted?)" });
     }
     await link(join(dir, "a.tsv"), join(dir, "hard.tsv")); // a hard link is the same file under another name
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "hard.tsv") }] });
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
-    if (process.platform !== "win32") { // an optional log on another drive could be an unmounted drive's empty mount point
-      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: "/dev/costs.tsv", optional: true }] });
-      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "optional spend log b must be on the same drive as the balance file" });
-    }
     if (process.platform === "darwin") { // the default macOS volume ignores case, so two spellings are one file
       await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "A.TSV") }] });
       expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
