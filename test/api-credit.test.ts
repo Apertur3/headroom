@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -82,6 +82,11 @@ describe("api credit adapter", () => {
       await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv`, optional: true }] });
       expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log b folder is missing (is the drive mounted?)" });
     }
+    await link(join(dir, "a.tsv"), join(dir, "hard.tsv")); // a hard link is the same file under another name
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "hard.tsv") }] });
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv"), optional: true, shared_folder: true }] }); // an unmounted drive must not read as no spend
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("cannot be optional") });
     if (process.platform === "darwin") { // the default macOS volume ignores case, so two spellings are one file
       await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "A.TSV") }] });
       expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });

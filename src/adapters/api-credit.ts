@@ -12,7 +12,7 @@
  * much is left" is the honest reading. A log that is missing or has an unreadable
  * row fails the reading instead of quietly handing spent dollars back, except a
  * log marked `optional` that does not exist yet (once it exists it must read). */
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parseCreditExpiry } from "../credits.js";
 import { assertSafeAncestry, expandHome } from "../paths.js";
@@ -51,6 +51,7 @@ function parseGrant(text: string): Grant {
   const logs = raw.map((entry: unknown): SpendLog => {
     const item = entry as Record<string, unknown> | null;
     if (!item || typeof item.name !== "string" || !item.name || typeof item.path !== "string" || !item.path || (item.share_usd !== undefined && (typeof item.share_usd !== "number" || !Number.isFinite(item.share_usd) || item.share_usd < 0))) throw new CreditFileError("each spend log needs a name and a path");
+    if (item.optional === true && item.shared_folder === true) throw new CreditFileError("a shared_folder log cannot be optional: an unmounted drive would read as no spend");
     return { name: item.name.slice(0, 40).replace(/[^\w .-]/g, "_"), path: expandHome(item.path), ...(typeof item.share_usd === "number" ? { share: item.share_usd } : {}), optional: item.optional === true, sharedFolder: item.shared_folder === true };
   });
   return { balance, asOf: Date.parse(instant("as_of")), expires: instant("expires"), limit: Math.max(limit, balance), logs };
@@ -93,7 +94,7 @@ export function loggedSpend(text: string, since: number): number {
  * world writable. It is the default for every file. A spend log on an external drive (group writable by
  * default on macOS) can be allowed with `"shared_folder": true` on that log: the operator accepts that
  * another user of the drive could swap the file, which can only change a displayed balance. */
-async function safeRead(path: string, maxBytes: number, what: string, guardFolder = true): Promise<{ text: string; resolved: string }> {
+async function safeRead(path: string, maxBytes: number, what: string, guardFolder = true): Promise<{ text: string; id: string }> {
   // A missing folder (an unmounted drive) is not "file not found": an optional log must not read as zero spend then.
   const folder = await realpath(dirname(path)).catch(() => undefined);
   if (folder === undefined) throw new CreditFileError(`${what} folder is missing (is the drive mounted?)`);
@@ -101,7 +102,10 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
     // Read through the resolved folder, so a symlinked parent cannot point the open somewhere the checks never saw.
     const resolved = join(folder, basename(path));
     if (guardFolder) await assertSafeAncestry(dirname(resolved));
-    return { text: await readBoundedRegularFile(resolved, maxBytes), resolved };
+    const text = await readBoundedRegularFile(resolved, maxBytes);
+    // The file's own identity (device and inode), so a hard link, a case spelling or a Unicode spelling of one file is one file.
+    const info = await stat(resolved, { bigint: true });
+    return { text, id: info.ino === 0n ? resolved.toLowerCase() : `${info.dev}:${info.ino}` };
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     throw new CreditFileError(code === "ENOENT" ? `${what} not found` : `${what} is not a plain readable file in a safe folder${what.startsWith("spend log") ? ' (a log on an external drive needs "shared_folder": true)' : ""}`);
@@ -134,12 +138,9 @@ async function readCredit(account: ProviderAccount, now: Date): Promise<Observat
     const seen = new Set<string>();
     for (const log of grant.logs) {
       const read = await safeRead(log.path, LOG_MAX_BYTES, `spend log ${log.name}`, !log.sharedFolder).catch((error: unknown) => { if (log.optional && error instanceof CreditFileError && error.message.endsWith("not found")) return undefined; throw error; });
-      // The same file under two spellings (./, a symlinked folder) would count its charges twice. The path compared is the one just read.
-      // Compared case-folded: a case-insensitive drive reads cost.tsv and COST.tsv as one file. (A case-sensitive drive
-      // with two such files is refused too, which is the safe side for an upper bound.)
-      const key = read?.resolved.toLowerCase();
-      if (key !== undefined && seen.has(key)) throw new CreditFileError("each spend log needs its own file");
-      if (key !== undefined) seen.add(key);
+      // The same file under two names (a spelling, a hard link) would count its charges twice, so files are compared by identity.
+      if (read && seen.has(read.id)) throw new CreditFileError("each spend log needs its own file");
+      if (read) seen.add(read.id);
       split.push({ name: log.name, spent_usd: read === undefined ? 0 : loggedSpend(read.text, grant.asOf), ...(log.share === undefined ? {} : { share_usd: log.share }) });
     }
     const spent = split.reduce((sum, item) => sum + item.spent_usd, 0);
