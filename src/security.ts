@@ -240,8 +240,14 @@ export async function readBoundedRegularFile(path: string, maxBytes: number = SA
     const opened = await handle.stat();
     if (opened.isSymbolicLink() || !opened.isFile() || opened.size > maxBytes) throw new Error(`Refusing unsafe file after open: ${path}`);
     const buffer = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    // A read may return fewer bytes than the file holds (network filesystems), so read until the end of the file.
+    let total = 0;
+    while (total < maxBytes) {
+      const { bytesRead } = await handle.read(buffer, total, maxBytes - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    return buffer.subarray(0, total).toString("utf8");
   } finally {
     await handle.close();
   }

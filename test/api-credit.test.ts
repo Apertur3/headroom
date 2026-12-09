@@ -1,11 +1,12 @@
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loggedSpend, observeApiCredit } from "../src/adapters/api-credit.js";
 import { buildAgentLine } from "../src/agent-line.js";
 import { defaultPolicy } from "../src/policy.js";
 import { formatMeters } from "../src/status-view.js";
+import { readBoundedRegularFile } from "../src/security.js";
 import { HeadroomStore } from "../src/store.js";
 import type { ProviderAccount } from "../src/types.js";
 
@@ -49,7 +50,7 @@ describe("api credit adapter", () => {
     expect(() => loggedSpend("time\n", 0)).toThrow(/cost_usd/);
   });
 
-  it("sums two logs against a shared grant and shows the split; an optional log that does not exist yet counts nothing", async () => {
+  it("sums two logs against a shared grant and shows the split; a log that does not exist fails the reading", async () => {
     const { account, dir } = await setup({ as_of: "2000-01-01T00:00:00Z", spend_logs: undefined });
     await writeFile(join(dir, "a.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
@@ -58,12 +59,10 @@ describe("api credit adapter", () => {
     const [row] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(row!.quantity!.remaining).toBe(185.25);
     expect(formatMeters([row!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("up to $185.25 credit left (expires Jan 1); spent: scribe $10.50 of $100, modinus $4.25 of $100");
-    await set([{ name: "scribe", path: join(dir, "a.tsv"), share_usd: 100 }, { name: "modinus", path: join(dir, "missing.tsv"), share_usd: 100, optional: true }]);
-    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
     await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "missing.tsv") }]);
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log modinus not found" });
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\nnot a time\t1\n");
-    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "b.tsv"), optional: true }]);
+    await set([{ name: "scribe", path: join(dir, "a.tsv") }, { name: "modinus", path: join(dir, "b.tsv") }]);
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log row 2 has no readable time or cost_usd" });
   });
 
@@ -78,8 +77,15 @@ describe("api credit adapter", () => {
     await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/./a.tsv` }] }); // the same file spelled another way
     expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
     if (process.platform !== "win32") { // Windows folds "missing/.." away before looking, so the path is not absent there
-      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv`, optional: true }] }); // an optional log whose folder is absent counts nothing
-      expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
+      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: `${dir}/missing/../a.tsv` }] }); // an absent folder (an unmounted drive) fails: it never reads as no spend
+      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log b folder is missing (is the drive mounted?)" });
+    }
+    await link(join(dir, "a.tsv"), join(dir, "hard.tsv")); // a hard link is the same file under another name
+    await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "hard.tsv") }] });
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
+    if (process.platform === "darwin") { // the default macOS volume ignores case, so two spellings are one file
+      await set({ spend_logs: [{ name: "a", path: join(dir, "a.tsv") }, { name: "b", path: join(dir, "A.TSV") }] });
+      expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "each spend log needs its own file" });
     }
     await writeFile(join(dir, "b.tsv"), "time\tcost_usd\n2026-12-07 12:10:00\t4.25\n");
     await set({ spend_logs: [{ name: "API: Batch", path: join(dir, "a.tsv") }, { name: "API/ Batch", path: join(dir, "b.tsv") }] }); // names that clean to the same text are fine
@@ -88,6 +94,67 @@ describe("api credit adapter", () => {
     const [one] = await observeApiCredit(account, new Date("2026-12-10T00:00:00Z"));
     expect(one!.metadata!.spend_split).toEqual([{ name: "a", spent_usd: 10.5, share_usd: 99.5 }]);
     expect(formatMeters([one!], defaultPolicy, undefined, undefined, undefined, new Date("2026-12-10T00:00:00Z")).join("\n")).toContain("spent: a $10.50 of $99.5");
+  });
+
+  it.skipIf(process.platform === "win32")("reads a spend log from a group-writable folder (an external drive) only when the log says shared_folder; never a balance file from one", async () => {
+    const { account, dir } = await setup({ spend_logs: undefined });
+    const shared = join(dir, "shared");
+    await mkdir(shared);
+    await chmod(shared, 0o775);
+    await writeFile(join(shared, "log.tsv"), "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    const set = async (log: Record<string, unknown>) => writeFile(account.location, JSON.stringify({ balance_usd: 200, as_of: "2000-01-01T00:00:00Z", expires: "2027-01-01T18:36:00Z", spend_logs: [{ name: "drive", path: join(shared, "log.tsv"), ...log }] }));
+    await set({});
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: 'spend log drive is not a plain readable file in a safe folder (a log on an external drive needs "shared_folder": true)' });
+    await set({ shared_folder: true });
+    expect((await observeApiCredit(account))[0]!.quantity!.remaining).toBe(189.5);
+    await copyFile(account.location, join(shared, "grant.json"));
+    expect((await observeApiCredit({ ...account, location: join(shared, "grant.json") }))[0]).toMatchObject({ freshness: "failed", reason: "balance file is not a plain readable file in a safe folder" });
+  });
+
+  it("gives up after its deadline instead of holding up the poll", async () => {
+    const { account } = await setup({});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let release: () => void = () => {};
+      const stuck = () => new Promise<never[]>((resolve) => { release = () => resolve([]); }); // a read that never returns until released
+      const first = observeApiCredit(account, new Date(), 5, stuck);
+      await vi.advanceTimersByTimeAsync(5);
+      expect((await first)[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
+      // The stuck read is still running, so no later poll stacks a second one behind it: it would hold another fs worker thread.
+      let started = 0;
+      const counting = () => { started += 1; return stuck(); };
+      expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("still running") });
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ reason: expect.stringContaining("still running") });
+      expect(started).toBe(0);
+      // Stuck drives never hold more than two reads in total, even across accounts, so fs workers stay free.
+      const other = (name: string) => ({ ...account, name });
+      const releases: (() => void)[] = [];
+      const hang = () => new Promise<never[]>((resolve) => { releases.push(() => resolve([])); });
+      const second = observeApiCredit(other("two"), new Date(), 5, hang);
+      const third = observeApiCredit(other("three"), new Date(), 5, hang);
+      await vi.advanceTimersByTimeAsync(5);
+      await second;
+      expect((await third)[0]).toMatchObject({ reason: expect.stringContaining("still running") });
+      expect(releases.length).toBe(1);
+      releases.forEach((done) => done());
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally { vi.useRealTimers(); }
+    expect((await observeApiCredit(account))[0]).toMatchObject({ freshness: "failed", reason: "spend log main not found" }); // reads normally again
+  });
+
+  it("reads a whole file even when the filesystem returns it in pieces", async () => {
+    const { dir } = await setup({});
+    const file = join(dir, "pieces.tsv");
+    await writeFile(file, "time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    const probe = await open(file);
+    const proto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const real = proto.read;
+    vi.spyOn(proto, "read").mockImplementation(function (this: unknown, buffer: unknown, offset: unknown, length: unknown, position: unknown) { return real.call(this, buffer, offset, Math.min(Number(length), 4), position); });
+    expect(await readBoundedRegularFile(file, 4096)).toBe("time\tcost_usd\n2026-12-07 12:00:00\t10.50\n");
+    vi.restoreAllMocks();
   });
 
   it("refuses a symlinked file, an impossible date and file text in the reason", async () => {

@@ -1,7 +1,7 @@
 {
   "name": "headroom",
   "displayName": "Headroom Quota",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "description": "Check how much of each AI subscription is left before Claude starts a job, using the Headroom command.",
   "author": {
     "name": "Apertur3"
