@@ -111,10 +111,12 @@ describe("api credit adapter", () => {
     const stuck = () => new Promise<never[]>((resolve) => { release = () => resolve([]); }); // a read that never returns until released
     expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "API credit files took too long to read (is the drive mounted?)" });
     // The stuck read is still running, so the next poll does not stack a second one behind it.
-    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ freshness: "failed", reason: "the previous API credit read is still running (is the drive mounted?)" });
-    // A read stuck for over ten minutes is given up on, so the next poll reads again.
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
-    expect((await observeApiCredit(account, new Date(), 5, stuck))[0]).toMatchObject({ reason: "API credit files took too long to read (is the drive mounted?)" });
+    // Even much later, no second read is stacked behind the stuck one: it would hold another fs worker thread.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+    let started = 0;
+    const counting = () => { started += 1; return stuck(); };
+    expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ freshness: "failed", reason: expect.stringContaining("still running") });
+    expect(started).toBe(0);
     clock.mockRestore();
     release();
     await new Promise((resolve) => setTimeout(resolve, 5));
