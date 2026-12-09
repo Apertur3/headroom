@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-10
+
+### Fixed
+
+- An API-credit spend log with correction rows (a negative `cost_usd`, written when an earlier row counted a cost twice) no longer fails the whole reading. The corrections are subtracted from that log's spend, and a log never counts as less than $0 spent.
+
 ## [0.2.28] - 2026-12-08
 
 ### Fixed

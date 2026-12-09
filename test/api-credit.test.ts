@@ -174,6 +174,14 @@ describe("api credit adapter", () => {
     expect(() => loggedSpend("time\tcost_usd\n2026-12-07 12:00\t75\n", since)).toThrow(/row 2/);
   });
 
+  it("subtracts a correction row but never counts a log below zero spent", () => {
+    const since = Date.parse("2026-12-07T00:00:00Z");
+    const log = "time\tstep\tcost_usd\n2026-12-08 15:00:00\tsession\t29.50\n2026-12-08 15:30:00\tCORRECTION counted twice\t-4.25\n";
+    expect(loggedSpend(log, since)).toBe(25.25);
+    expect(loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t-4.25\n", since)).toBe(0);
+    expect(() => loggedSpend("time\tcost_usd\n2026-12-08 15:30:00\t--4\n", since)).toThrow(/row 2/);
+  });
+
   it("counts a charge in the repeated hour of a clock change", async () => {
     const zone = process.env.TZ;
     process.env.TZ = "Europe/Amsterdam";
