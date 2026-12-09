@@ -121,6 +121,17 @@ describe("api credit adapter", () => {
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect((await observeApiCredit(account, new Date(), 5, counting))[0]).toMatchObject({ reason: expect.stringContaining("still running") });
       expect(started).toBe(0);
+      // Stuck drives never hold more than two reads in total, even across accounts, so fs workers stay free.
+      const other = (name: string) => ({ ...account, name });
+      const releases: (() => void)[] = [];
+      const hang = () => new Promise<never[]>((resolve) => { releases.push(() => resolve([])); });
+      const second = observeApiCredit(other("two"), new Date(), 5, hang);
+      const third = observeApiCredit(other("three"), new Date(), 5, hang);
+      await vi.advanceTimersByTimeAsync(5);
+      await second;
+      expect((await third)[0]).toMatchObject({ reason: expect.stringContaining("still running") });
+      expect(releases.length).toBe(1);
+      releases.forEach((done) => done());
       release();
       await vi.advanceTimersByTimeAsync(0);
     } finally { vi.useRealTimers(); }

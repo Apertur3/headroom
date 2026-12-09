@@ -108,12 +108,14 @@ async function safeRead(path: string, maxBytes: number, what: string, guardFolde
 /** The whole reading gets a deadline: a log on an unmounted or sleeping drive, or a file swapped for a pipe,
  * can block an open indefinitely, and the daemon publishes nothing from a poll until every adapter returns. */
 const inflight = new Set<string>();
+const MAX_READS = 2;
 
 export async function observeApiCredit(account: ProviderAccount, now = new Date(), timeoutMs = 15_000, read = readCredit): Promise<Observation[]> {
   // One read per account at a time, never a second behind a stuck one: a stuck open holds one of Node's four fs
   // worker threads, so stacking retries could starve every other file read in the daemon. When the drive answers
   // (or fails) the read ends and the next poll starts fresh; a drive that never answers needs a daemon restart.
-  if (inflight.has(account.name)) return [failed(account, "the previous API credit read is still running (is the drive mounted? restart Headroom if it never answers)", now)];
+  // At most two reads run at once across all accounts, so stuck drives can never take all four workers.
+  if (inflight.has(account.name) || inflight.size >= MAX_READS) return [failed(account, "the previous API credit read is still running (is the drive mounted? restart Headroom if it never answers)", now)];
   const reading = read(account, now);
   inflight.add(account.name);
   void reading.then(() => undefined, () => undefined).finally(() => inflight.delete(account.name));
