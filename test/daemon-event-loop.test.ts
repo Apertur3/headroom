@@ -95,8 +95,11 @@ describe("store.insertPoll event-loop cost (the poll-cycle stall)", () => {
       // Measured ~963ms before the prepared-statement cache + one-transaction
       // fix, ~148ms after, on a dev machine. The median budget is the CLI/MCP
       // health timeout itself; the max ceiling is 5x that.
-      expect(median).toBeLessThan(2_000);
-      expect(samples[samples.length - 1]).toBeLessThan(10_000);
+      // The Windows CI runner measures about 20x a dev machine (2.5 to 3.1s medians on 10 Dec), so it gets a
+      // 5s budget: the regression this guards was 6.5x, which still fails there.
+      const budget = process.platform === "win32" ? 5_000 : 2_000;
+      expect(median).toBeLessThan(budget);
+      expect(samples[samples.length - 1]).toBeLessThan(budget * 5);
     } finally { store.close(); }
   }, 60_000);
 });
