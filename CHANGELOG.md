@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-10
+
+### Fixed
+
+- An API-credit spend log with correction rows (a negative `cost_usd`, written when an earlier row counted a cost twice) no longer fails the whole reading. A correction cannot be tied to a charge counted after the reading, so it is read but not subtracted, and the balance can only read lower than the truth. Write a new console reading (`balance_usd`, `as_of`) to drop old rows.
+
 ## [0.2.28] - 2026-12-08
 
 ### Fixed

@@ -1,7 +1,7 @@
 {
   "name": "headroom",
   "displayName": "Headroom Quota",
-  "version": "0.2.28",
+  "version": "0.2.29",
   "description": "Check subscription limits before work, with MCP tools, a quota line and the Headroom skill.",
   "author": {
     "name": "Apertur3"
