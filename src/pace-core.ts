@@ -12,6 +12,13 @@ export function formatResetsIn(totalSeconds: number): string {
   return remainingHours > 0 ? `${days}d ${remainingHours}h` : `${days}d`;
 }
 
+/** A window at 0% used with no finite reset instant has not started yet. */
+export function isUnstartedWindow(used: number | null | undefined, resetsAt: string | null | undefined): boolean {
+  if (used !== 0) return false;
+  const reset = resetsAt ? Date.parse(resetsAt) : Number.NaN;
+  return !Number.isFinite(reset);
+}
+
 export interface PaceCoreInput {
   used: number;
   limit: number;
@@ -35,6 +42,7 @@ export function paceCore(
   const ageMinutes = Math.max(0, Math.floor((now.getTime() - fetched) / 60_000));
   if (now.getTime() - fetched > input.stalenessMinutes * 60_000) return { state: "UNKNOWN", reason: staleReason(ageMinutes) };
   if (used >= 100 - input.freezeReservePct) return { state: "FREEZE", reason: "reserve reached" };
+  if (isUnstartedWindow(used, input.resetsAt)) return { state: "HARVEST", reason: "window not started" };
   const reset = input.resetsAt ? new Date(input.resetsAt).getTime() : Number.NaN;
   if (!Number.isFinite(reset)) return { state: "UNKNOWN", reason: "reset unknown" };
   const duration = input.windowMinutes * 60_000;

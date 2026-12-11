@@ -1,7 +1,7 @@
 import { constants, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isLocalAccount, type Account, type LocalAccount, type ProviderAccount } from "./types.js";
+import { isLocalAccount, usesAgyKeepalive, type Account, type LocalAccount, type ProviderAccount } from "./types.js";
 import { assertSafeAncestry, expandHome, headroomHome, vendorHome } from "./paths.js";
 import { readBoundedRegularFile, withAccountsLock, writeFileAtomic } from "./security.js";
 import { grokAuthPath } from "./adapters/grok.js";
@@ -14,7 +14,7 @@ function quoted(value: string): string { return JSON.stringify(value); }
 export function accountsToml(accounts: Account[]): string {
   return accounts.map((account) => isLocalAccount(account)
     ? ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), 'kind = "local"', `base_url = ${quoted(account.base_url)}`, ...(account.wake ? [`wake = ${quoted(account.wake)}`] : []), 'adapter = "native"', ""].join("\n")
-    : ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), `vendor = ${quoted(account.vendor)}`, `location = ${quoted(account.location)}`, `adapter = ${quoted(account.adapter)}`, ...(account.agy_path ? [`agy_path = ${quoted(account.agy_path)}`] : []), ...(account.alias ? [`alias = ${quoted(account.alias)}`] : []), ...(account.keychain_service ? [`keychain_service = ${quoted(account.keychain_service)}`] : []), ...(account.keychain_account ? [`keychain_account = ${quoted(account.keychain_account)}`] : []), ""].join("\n")).join("\n");
+    : ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), `vendor = ${quoted(account.vendor)}`, `location = ${quoted(account.location)}`, `adapter = ${quoted(account.adapter)}`, ...(account.agy_path ? [`agy_path = ${quoted(account.agy_path)}`] : []), ...(account.home !== undefined ? [`home = ${quoted(account.home)}`] : []), ...(account.alias ? [`alias = ${quoted(account.alias)}`] : []), ...(account.keychain_service ? [`keychain_service = ${quoted(account.keychain_service)}`] : []), ...(account.keychain_account ? [`keychain_account = ${quoted(account.keychain_account)}`] : []), ""].join("\n")).join("\n");
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -106,9 +106,10 @@ export async function writeDiscoveredAccounts(accounts: Account[]): Promise<void
       const kept = old && !isLocalAccount(old) && old.keychain_service ? { keychain_service: old.keychain_service, ...(old.keychain_account ? { keychain_account: old.keychain_account } : {}) } : {};
       return { ...account, ...kept, ...(old?.enabled === false ? { enabled: false } : {}) } as Account;
     });
-    const localAccounts = existing.filter(isLocalAccount);
-    // A free-API-credit account is operator configuration (a balance file), never discoverable: keep it.
-    const merged = [...discovered, ...localAccounts, ...existing.filter((account) => !isLocalAccount(account) && account.vendor === "anthropic-api")];
+    // Explicit homes, local pools and balance files cannot be rediscovered.
+    const manual = new Map(existing.filter((account) => isLocalAccount(account) || account.vendor === "anthropic-api"
+      || (account.vendor === "antigravity" && !usesAgyKeepalive(account))).map((account) => [account.name, account]));
+    const merged = [...discovered.filter((account) => !manual.has(account.name)), ...manual.values()];
     // Atomic (temp file + rename) on every platform, and 0600 on POSIX (mode
     // bits are meaningless on Windows, which has no equivalent here -- see
     // writeFileAtomic's own doc comment): a plain writeFile's `mode` option
@@ -150,7 +151,7 @@ export async function readAccounts(): Promise<Account[]> {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     if (/^\[\[accounts\]\]\s*(?:#.*)?$/.test(line)) { if (current) accounts.push(validate(current)); current = {}; continue; }
-    const stringMatch = /^(name|vendor|location|adapter|kind|base_url|wake|agy_path|alias|keychain_service|keychain_account)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(line);
+    const stringMatch = /^(name|vendor|location|adapter|kind|base_url|wake|agy_path|home|alias|keychain_service|keychain_account)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(line);
     const enabledMatch = /^enabled\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
     if (!current || (!stringMatch && !enabledMatch)) throw new Error(`Invalid accounts.toml line: ${line}`);
     if (stringMatch) current[stringMatch[1]] = JSON.parse(`"${stringMatch[2]}"`) as string;
@@ -187,7 +188,7 @@ function validate(value: Record<string, string>): Account {
   // making the new registry default unambiguous.
   // The API-credit account is read by its own TypeScript adapter only; no engine can read its balance file.
   const adapter = value.vendor === "anthropic-api" || value.adapter === "native" ? (value.vendor === "antigravity" ? "engine" : "native-ts") : value.adapter;
-  return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), vendor: value.vendor, location: value.location, adapter, ...(value.agy_path ? { agy_path: expandHome(value.agy_path) } : {}), ...(value.alias ? { alias: value.alias } : {}), ...(value.keychain_service ? { keychain_service: value.keychain_service } : {}), ...(value.keychain_account ? { keychain_account: value.keychain_account } : {}) } as ProviderAccount;
+  return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), vendor: value.vendor, location: value.location, adapter, ...(value.agy_path ? { agy_path: expandHome(value.agy_path) } : {}), ...(value.home !== undefined ? { home: expandHome(value.home) } : {}), ...(value.alias ? { alias: value.alias } : {}), ...(value.keychain_service ? { keychain_service: value.keychain_service } : {}), ...(value.keychain_account ? { keychain_account: value.keychain_account } : {}) } as ProviderAccount;
 }
 
 /** Changes only one entry's enabled line. This avoids a serialize/parse round

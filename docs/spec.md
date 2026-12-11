@@ -77,8 +77,8 @@ statusline ─┘        │            ├── native:local adapter (OpenAI-c
   the conformance oracle.
 - **Antigravity.** `agy` has no server mode but bootstraps its local HTTPS server when started
   under a pseudo-terminal (`script -q /dev/null agy`), verified 2026-09-03 with real numbers.
-  The daemon warms its owned `agy` at startup. Consumer quotas come only from
-  its local summary, using the packaged macOS native reader. Gemini CLI discovery and polling
+  The daemon warms its owned `agy` at startup for local quota summaries via the packaged
+  macOS native reader. Gemini CLI discovery and polling
   are retired; legacy configuration returns UNKNOWN with migration guidance.
 - **Local pools.** `kind = "local"` principals with `base_url`, optional `wake` command that Headroom
   reports and never runs. State `UP | BUSY | DOWN`, model id, vLLM queue depth.
@@ -89,11 +89,18 @@ statusline ─┘        │            ├── native:local adapter (OpenAI-c
 
 Every `[[accounts]]` block has `name` and either provider `vendor`, `location`, and `adapter`, or
 local `kind = "local"`, `base_url`, and `adapter = "native"`. Provider blocks may also set
-`agy_path` and `alias`; local blocks may set `wake`. `enabled` is optional on both shapes: absent
+`agy_path`, `alias`, and `home`; local blocks may set `wake`. `enabled` is optional on both shapes: absent
 means enabled, while `enabled = false` keeps the principal configured but prevents every poll and
 current-capacity decision. `headroom accounts disable <name>` and `headroom accounts enable <name>`
 edit only that line in place. Status renders a parked principal as
 `<name>  disabled (enabled = false in accounts.toml)` instead of its meter rows.
+
+For each additional Antigravity login, give its account a unique `name` and set
+`home` to the directory used as `HOME` when logging in with `agy`. A leading `~`
+expands to your home directory. Headroom reads these accounts with `agy usage`.
+Antigravity accounts without `home` use the warm reader when available, with
+`agy usage` as a fallback during daemon polling.
+
 - **Daemon.** Unix socket `~/.headroom/headroom.sock` on macOS and Linux, or named pipe
   `\\.\pipe\headroom-<digest of user and home>` on Windows, JSON-RPC. POSIX sockets are mode 0600; Windows
   named pipes use the current process token's default DACL, which Node does not expose for further

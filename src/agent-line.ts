@@ -173,7 +173,7 @@ function segment(account: AgentLineAccount): string {
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
   const burnText = burn === null || burn === undefined ? "" : ` (${burn >= 0 ? "+" : ""}${formatRatePercent(burn)})`;
-  const resetText = account.reset_overdue ? ", reset overdue" : account.resets_in_seconds === null || account.resets_in_seconds === undefined ? "" : `, resets in ${formatResetsIn(account.resets_in_seconds)}`;
+  const resetText = account.reset_overdue ? ", reset overdue" : account.resets_in_seconds === null || account.resets_in_seconds === undefined ? (account.used_percent === 0 ? ", not started" : "") : `, resets in ${formatResetsIn(account.resets_in_seconds)}`;
   const free = account.free_resets;
   const expiry = free ? expiryDay(free.expires_at) : undefined;
   const freeText = free ? `, ${free.available} free reset${free.available === 1 ? "" : "s"}${expiry ? ` (expires ${expiry})` : ""}` : "";

@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Read quota for multiple Antigravity accounts with `agy usage` and a separate `home` per login. Daemon polls also fall back to `agy usage` when the warm reader returns no rows.
+
+### Fixed
+
+- A fresh window at 0% used with no reset instant (not yet started) now reads as HARVEST ("not started") in status and `headroom line`, and no longer makes the weekly plan-line gate unknown.
+
 ## [0.2.29] - 2026-12-10
 
 ### Fixed
