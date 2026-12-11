@@ -24,7 +24,7 @@ import { deliverNotifications, readNotifyConfig } from "./notify.js";
 import { checkModelAvailability } from "./model-catalog.js";
 import { fireDueTimers, DELIVERY_TIMEOUT_MS } from "./heartbeat.js";
 import { accountsPath, readAccounts } from "./registry.js";
-import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Observation, type ProviderAccount } from "./types.js";
+import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, usesAgyKeepalive, type Account, type Observation, type ProviderAccount } from "./types.js";
 import { safeHeadroomDirectory, HeadroomStore } from "./store.js";
 import { PROXY_UNSUPPORTED_NOTICE, applyProxyPolicy, safeError } from "./security.js";
 import { headroomVersion } from "./version.js";
@@ -561,7 +561,7 @@ export class HeadroomDaemon {
       const gateAccounts = await this.currentAccounts();
       const gatePolicy = await readPolicy();
       const stillJustified = gatePolicy.antigravity_keepalive
-        && gateAccounts.some((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "antigravity");
+        && gateAccounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account));
       this.stopKeepaliveUnless(stillJustified, "policy or account disable");
       if (!stillJustified) return;
       // An IDE or agy server showed up since we started: stop ours at this
@@ -618,7 +618,7 @@ export class HeadroomDaemon {
     // a disabled Antigravity account never launches its keepalive, whether
     // this is called from startup with the raw registry read or from a
     // scheduled poll with an already-enabled-only list.
-    const antigravity = freshAccounts.find((account): account is ProviderAccount => !isLocalAccount(account) && account.vendor === "antigravity" && isAccountEnabled(account));
+    const antigravity = freshAccounts.find((account): account is ProviderAccount => usesAgyKeepalive(account) && isAccountEnabled(account));
     if (!antigravity) return;
     // agy_path is a value from accounts.toml; verify ownership, mode, and
     // that it isn't a symlink before ever spawning it, the same bar every
@@ -641,7 +641,7 @@ export class HeadroomDaemon {
       // process.platform === "win32" was already ruled out by the fresh
       // check above this try block, and the platform cannot change mid-run.
       if (!finalPolicy.antigravity_keepalive) return;
-      const finalAntigravity = finalAccounts.find((account): account is ProviderAccount => !isLocalAccount(account) && account.vendor === "antigravity" && isAccountEnabled(account));
+      const finalAntigravity = finalAccounts.find((account): account is ProviderAccount => usesAgyKeepalive(account) && isAccountEnabled(account));
       if (!finalAntigravity) return;
       // The executable was validated for the earlier selected account. A
       // reload can replace that account or its agy_path while executablePath()
@@ -1566,7 +1566,7 @@ export class HeadroomDaemon {
         const unsettled = Object.entries(read.lanes ?? {}).filter(([, state]) => state !== "fresh").map(([lane, state]) => `${lane} ${state}`);
         void appendDaemonLog(`antigravity local ${principalId}: ${read.outcome} (${read.payload_kind}${unsettled.length ? `; ${unsettled.join(", ")}` : ""})`, this.home);
       }
-      if (this.schedulingStarted && enabledAccounts.some((account) => !isLocalAccount(account) && account.vendor === "antigravity")) {
+      if (this.schedulingStarted && enabledAccounts.some((account) => usesAgyKeepalive(account))) {
         // maybeStartKeepalive() never rejects, but this detached call is guarded again anyway (defense in
         // depth), so a future change can never turn it into an unhandled rejection by accident.
         void this.maybeStartKeepalive(enabledAccounts, policy)
@@ -1687,7 +1687,7 @@ export class HeadroomDaemon {
    * A thin wrapper over stopKeepaliveUnless() -- see that method's own doc
    * comment for why EXISTENCE, not `.running`, is the right gate. */
   private stopKeepaliveIfNoneEnabled(accounts: Account[]): void {
-    this.stopKeepaliveUnless(accounts.some((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "antigravity"), "disabled");
+    this.stopKeepaliveUnless(accounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account)), "disabled");
   }
 
   /** Shared serialized-stop path for every reason an existing keepalive can

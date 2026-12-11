@@ -37,6 +37,7 @@ export interface ProviderAccount {
   adapter: "codexbar" | "native" | "native-ts" | "engine" | "pending";
   /** Optional explicit agy executable for the daemon-owned warm local probe. */
   agy_path?: string;
+  home?: string;
   /** Optional principal name a third-party statusline collector
    * uses for this same profile, so the statusline snapshot
    * adapter can match its file to this principal when the collector's own
@@ -386,4 +387,8 @@ export interface Timer {
   cleared_at: string | null;
   attempts: number;
   failed_at: string | null;
+}
+
+export function usesAgyKeepalive(account: Account): account is ProviderAccount & { vendor: "antigravity"; home?: undefined } {
+  return !isLocalAccount(account) && account.vendor === "antigravity" && account.home === undefined;
 }

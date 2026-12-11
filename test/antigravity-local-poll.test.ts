@@ -21,10 +21,12 @@ it("keeps every Antigravity window UNKNOWN when its reader is missing, even duri
   process.env.HEADROOM_HOME = root;
   vi.mocked(nativeEnginePath).mockResolvedValue(undefined);
   const network = vi.spyOn(globalThis, "fetch");
-  const result = await pollAccounts(undefined, { daemonOwnsAntigravity: true, antigravityLoginState: "logged_in" });
+  const agyUsageRunner = vi.fn().mockRejectedValue(Object.assign(new Error("private subprocess details"), { code: "ENOENT" }));
+  const result = await pollAccounts(undefined, { daemonOwnsAntigravity: true, agyUsageRunner });
   expect(result.observations).toHaveLength(4);
   expect(result.observations.every((row) => row.freshness === "failed" && row.quantity === null)).toBe(true);
-  expect(result.observations[0].reason).toContain(process.platform !== "darwin" ? "not available on this platform" : "native reader missing");
+  expect(result.observations[0].reason).toBe("agy usage binary not found");
+  expect(agyUsageRunner).toHaveBeenCalledTimes(1);
   expect(result.antigravityLocal?.antigravity.outcome).toBe("failed");
   expect(network).not.toHaveBeenCalled();
   expect(runNativeEngine).not.toHaveBeenCalled();

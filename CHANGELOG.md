@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Read quota for multiple Antigravity accounts with `agy usage` and a separate `home` per login. Daemon polls also fall back to `agy usage` when the warm reader returns no rows.
+
 ## [0.2.29] - 2026-12-10
 
 ### Fixed

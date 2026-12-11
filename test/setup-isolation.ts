@@ -70,13 +70,14 @@ vi.mock("node:child_process", async (original) => {
   const target = (command: unknown, args: unknown, options: unknown): string | null => {
     const name = String(command);
     if (Array.isArray(args) && args.some((arg) => String(arg).includes("CredReadW"))) return null;
+    if (/(?:^|[\\/])agy(?:\.exe)?$/.test(name) && Array.isArray(args) && args[0] === "usage") return null;
     if (!/(?:^|[\\/])(?:security|secret-tool)$/.test(name)) return name;
     const path = ((Array.isArray(args) ? options : args) as { env?: NodeJS.ProcessEnv } | undefined)?.env?.PATH ?? process.env.PATH ?? "";
     const found = (isAbsolute(name) ? [name] : path.split(delimiter).filter(Boolean).map((dir) => joinPath(dir, name))).find(runnable);
     const real = found && realpathSync(found);
     return real && real.startsWith(scratch + sep) ? real : null;
   };
-  const refusal = (command: unknown) => Object.assign(new Error(`secret store command ${String(command)} is blocked in tests`), { code: "EHEADROOMTEST" });
+  const refusal = (command: unknown) => Object.assign(new Error(`command ${String(command)} is blocked in tests`), { code: "EHEADROOMTEST" });
   const execFile = ((command: string, args?: unknown, ...rest: unknown[]) => {
     const run = target(command, args, rest[0]);
     if (run !== null) return (actual.execFile as (...items: unknown[]) => unknown)(run, args, ...rest);

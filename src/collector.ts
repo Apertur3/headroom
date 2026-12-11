@@ -8,7 +8,8 @@ import { claudeGrantNeededObservations, claudeProbeOffObservations, isClaudeProb
 import { freshStatuslineSnapshot, latestStatuslineSnapshot, observationsFromStatuslineSnapshot, statuslineSnapshotDirs } from "./adapters/claude-statusline.js";
 import { readPolicy } from "./config.js";
 import { observeCodex } from "./adapters/codex.js";
-import { failedAntigravityObservations, noDaemonObservations } from "./adapters/antigravity.js";
+import { observeAgyUsage } from "./adapters/antigravity-cli.js";
+import { noDaemonObservations } from "./adapters/antigravity.js";
 import {
   antigravityLaneObservations, antigravityModelCatalog, antigravityPayloadFromEngineRows, classifyAntigravityLanes, engineFreshRow, isSettledLane,
   type AntigravityClassification, type AntigravityLaneState, type AntigravityPayloadKind, type EngineRead,
@@ -20,7 +21,7 @@ import { observeKimi } from "./adapters/kimi.js";
 import { observeLocal } from "./engine/local.js";
 import { readAccounts } from "./registry.js";
 import { redact, safeError } from "./security.js";
-import { isAccountEnabled, isLocalAccount, type Observation, type ProviderAccount } from "./types.js";
+import { isAccountEnabled, isLocalAccount, usesAgyKeepalive, type Observation, type ProviderAccount } from "./types.js";
 import type { AgyLoginState } from "./antigravity-keepalive.js";
 
 export interface PollResult {
@@ -55,12 +56,10 @@ export interface PollOptions {
   claudeGrant?: ClaudeGrantGate;
   /** Test seam for the `claude -p "/usage"` runner (adapters/claude-usage.ts). */
   claudeUsage?: ClaudeUsageDependencies;
-  /** Set only by the CLI's and MCP's no-daemon direct-read fallbacks (the
-   * only callers that ever poll with no responding daemon at all -- the
-   * daemon's own poll loop never sets this). Skips the deprecated remote
-   * Antigravity fallback entirely in favor of one clear "start the daemon"
-   * reason; see noDaemonObservations(). */
+  /** Direct CLI/MCP reads keep the daemon guidance for Antigravity accounts
+   * without a configured home. */
   noDaemon?: boolean;
+  agyUsageRunner?: Parameters<typeof observeAgyUsage>[1];
 }
 
 export interface AntigravityLocalRead {
@@ -264,19 +263,15 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
     const protectedFailure = result.find((item) => item.freshness === "failed" && PROTECTED_STATUS_PATTERN.test(item.reason ?? ""));
     if (protectedFailure) failures.push(`${account.name} source failed: ${protectedFailure.reason}`);
   }
-  // A one-shot CLI/MCP read requires a daemon for Antigravity. The Swift local
-  // probe is called exclusively by the daemon after it has started `agy`.
   const antigravityAccounts = providerAccounts.filter((account) => account.vendor === "antigravity");
+  const warmAccounts = antigravityAccounts.filter(usesAgyKeepalive);
   const localAntigravity = new Map<string, Observation[]>();
   const antigravityLocal: Record<string, AntigravityLocalRead> = {};
   const engineAccounts = providerAccounts.filter((account) => account.vendor !== "antigravity" && account.vendor !== "claude" && (account.adapter === "engine" || account.adapter === "native"));
-  let nativeFailure: string | undefined;
   const nativeEngineAvailable = options.nativeEngineAvailable ?? process.platform !== "win32";
-  const native = !nativeEngineAvailable ? undefined : await nativeEnginePath().catch((error: unknown) => {
-    nativeFailure = safeError(error);
-    return undefined;
-  });
-  if (options.daemonOwnsAntigravity && native && antigravityAccounts.length) {
+  const native = nativeEngineAvailable && (engineAccounts.length || (options.daemonOwnsAntigravity && warmAccounts.length))
+    ? await nativeEnginePath().catch(() => undefined) : undefined;
+  if (options.daemonOwnsAntigravity && native && warmAccounts.length) {
     try {
       // The retry shares the native reader's normal single-attempt budget.
       // A slow first read therefore leaves only its unused time to the retry,
@@ -287,9 +282,9 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
         if (timeoutMs <= 0) return Promise.reject(new Error("native Antigravity read exceeded its poll budget"));
         return runNativeEngine(native, accounts, { timeoutMs });
       };
-      const local = await readAntigravity(antigravityAccounts);
-      const classified = new Map(antigravityAccounts.map((account) => [account.name, classifyLocalAntigravity(local, account.name)]));
-      const incomplete = antigravityAccounts.filter((account) => !classified.get(account.name)!.classification.complete);
+      const local = await readAntigravity(warmAccounts);
+      const classified = new Map(warmAccounts.map((account) => [account.name, classifyLocalAntigravity(local, account.name)]));
+      const incomplete = warmAccounts.filter((account) => !classified.get(account.name)!.classification.complete);
       // agy's local quota-summary endpoint routinely needs a moment past the
       // engine's own readiness wait to populate every lane, especially while
       // the machine is busy; a real outage stays incomplete on the retry too,
@@ -311,7 +306,7 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
         } catch { /* keep the first attempt's rows; handled below as usual */ }
       }
       const at = new Date().toISOString();
-      for (const account of antigravityAccounts) {
+      for (const account of warmAccounts) {
         const read = classified.get(account.name)!;
         antigravityLocal[account.name] = localReadSummary(read, at);
         if (!read.rows.length) continue; // handled below with the reader's own reason
@@ -325,29 +320,24 @@ export async function pollAccounts(principal?: string, options: PollOptions = {}
       }
     } catch (error) {
       failures.push(`native Antigravity local source failed: ${safeError(error)}`);
-      for (const account of antigravityAccounts) antigravityLocal[account.name] = { outcome: "error", payload_kind: "error", at: new Date().toISOString() };
+      for (const account of warmAccounts) antigravityLocal[account.name] = { outcome: "error", payload_kind: "error", at: new Date().toISOString() };
     }
   }
-  for (const account of antigravityAccounts) {
-    const local = localAntigravity.get(account.name) ?? [];
-    if (options.noDaemon) { observations.push(...noDaemonObservations(account)); continue; }
-    // Consumer quotas come from agy's own local summary. Never fall back
-    // to Gemini CLI OAuth: Google retired consumer access in June 2026.
-    if (local.length) { observations.push(...local); continue; }
-    const reason = nativeFailure ?? (process.platform !== "darwin" && !native ? "Antigravity local quota reader is not available on this platform; use macOS"
-      : !native ? "Antigravity native reader missing; reinstall headroomd"
-      : !options.daemonOwnsAntigravity ? "agy keepalive not running; enable antigravity_keepalive and run: agy"
-      : "agy local quota read failed; check headroom doctor and headroom logs");
-    observations.push(...failedAntigravityObservations(account, reason, new Date().toISOString()).map((row) => ({ ...row, source: "local:antigravity:warm" })));
+  observations.push(...(await Promise.all(antigravityAccounts.map(async (account) => {
+    if (!usesAgyKeepalive(account)) return observeAgyUsage(account, options.agyUsageRunner);
+    if (options.noDaemon) return noDaemonObservations(account);
+    const local = localAntigravity.get(account.name);
+    if (local?.length) return local;
     antigravityLocal[account.name] ??= { outcome: "failed", payload_kind: "none", at: new Date().toISOString() };
-  }
+    return observeAgyUsage(account, options.agyUsageRunner);
+  }))).flat());
 
   if (native && engineAccounts.length) {
     try { observations.push(...await runNativeEngine(native, engineAccounts)); }
     catch (error) { failures.push(`native engine source failed: ${safeError(error)}`); }
   }
   let engine: string | undefined;
-  for (const account of providerAccounts.filter((item) => item.adapter === "codexbar")) {
+  for (const account of providerAccounts.filter((item) => item.adapter === "codexbar" && (item.vendor !== "antigravity" || usesAgyKeepalive(item)))) {
     if (account.adapter === "pending" || account.vendor !== "codex") { failures.push(`${account.name} source failed: native engine unavailable`); continue; }
     try {
       engine ??= await verifiedEnginePath();
