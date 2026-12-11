@@ -63,6 +63,19 @@ describe("buildAgentLine", () => {
     expect(line.accounts.find((item) => item.name === "codex-main")?.free_resets).toEqual({ available: 1, expires_at: "2026-10-29T00:00:00.000Z" });
   });
 
+  it("includes an unstarted meter (0% used, no reset) as HARVEST with not started wording", () => {
+    const five = reading("antigravity-2", "claude-gpt", 300, 0, { resets_at: null });
+    const week = reading("antigravity-2", "claude-gpt", 10_080, 0, { resets_at: null });
+    const line = buildAgentLine([five, week], defaultPolicy, ["antigravity-2"], NOW);
+    expect(line.accounts).toEqual([expect.objectContaining({
+      name: "antigravity-2:claude-gpt",
+      state: "HARVEST",
+      used_percent: 0,
+      resets_in_seconds: null,
+    })]);
+    expect(line.line).toContain("antigravity-2:claude-gpt wk 0% used HARVEST, not started");
+  });
+
   it("prefers the weekly when it is the more constrained pace state", () => {
     // 90% of the weekly used one day in: CONSERVE or FREEZE, never a calmer 5h.
     const week = reading("claude-main", "all", 10_080, 90);

@@ -473,4 +473,16 @@ describe("status view: form and colour selection", () => {
     expect(statusViewOptions([], true, {}, undefined).width).toBe(100);
     expect(statusViewOptions([], true, {}, 10).width).toBe(40);
   });
+
+  it("shows an unstarted window (0% used, no reset) as not started HARVEST", () => {
+    const obs = [
+      observation({ principal_id: "antigravity-2", meter_id: "antigravity-2:claude-gpt", window: { kind: "rolling", minutes: 300, enforcement: "hard" }, resets_at: null }),
+      observation({ principal_id: "antigravity-2", meter_id: "antigravity-2:claude-gpt", window: { kind: "fixed", minutes: 10_080, enforcement: "hard" }, resets_at: null }),
+    ];
+    const plain = renderStatus(input({ observations: obs }), options({ form: "plain" })).join("\n");
+    expect(plain).toContain("5h 0% (not started) HARVEST | wk 0% (not started) HARVEST");
+    const grouped = renderStatus(input({ observations: obs }), options({ form: "grouped" })).join("\n");
+    expect(grouped).toContain("not started");
+    expect(grouped).toContain("HARVEST");
+  });
 });

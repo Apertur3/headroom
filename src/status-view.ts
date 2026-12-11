@@ -22,6 +22,7 @@ import { creditsLapsed } from "./credits.js";
 import { isMoneyCredit, moneyCreditText } from "./cost.js";
 import { withEffectiveFreshness } from "./pace.js";
 import { blockedLaneReason, blockedLaneSummary, isVisibilityOnly, paceDecision, reserveFor, reserveNote, type Policy } from "./policy.js";
+import { isUnstartedWindow } from "./pace-core.js";
 import { decodeResetSeen, formatClockTime, formatOverdueReset, formatResetsIn, formatResetsInCoarse, servedResetsIn } from "./resets.js";
 import { clean } from "./security.js";
 import type { PlanDowngrade } from "./store.js";
@@ -223,7 +224,7 @@ function formatWindow(observation: Observation, state: PaceState, reason: string
   // The protected reserve (policy.toml [reserve]) follows the numbers so a
   // reader can see why a healthy-looking percentage still produced a NO from
   // gate/fill/route/can. It never changes the pace state beside it.
-  const reset = overdueText ? overdue : ` ↻${formatReset(observation.resets_at, now)}${countdown}`;
+  const reset = overdueText ? overdue : isUnstartedWindow(observation.quantity.used, observation.resets_at) ? " (not started)" : ` ↻${formatReset(observation.resets_at, now)}${countdown}`;
   if (isVisibilityOnly(observation)) return `${label(observation)} ${Math.round(observation.quantity.used)}% (unconfirmed)${reset}${inconsistent}`;
   return `${label(observation)} ${Math.round(observation.quantity.used)}%${reserveNote(reservePercent)}${reset} ${state}${doubt}${inconsistent}${evidence}${paceSegment(observation)}`;
 }
@@ -571,6 +572,7 @@ function buildBlocks(input: StatusViewInput, now: Date, ascii = false): Principa
         // its last known reading (if any survived the 7-day lookback) takes
         // that column instead -- a trend beside the "-" used cell, not a
         // substitute for it.
+        const unstarted = isUnstartedWindow(observation.quantity?.used, observation.resets_at);
         const known = decision.state === "UNKNOWN" ? (observation.last_known ? lastKnownCompact(observation.last_known) : observation.stale ? `STALE${observation.stale_age_seconds === undefined ? "" : ` ${formatResetsIn(Math.max(60, observation.stale_age_seconds))}`}` : "") : "";
         rows.push({
           meter: index === 0 ? shortMeter(observation) : "",
@@ -578,8 +580,8 @@ function buildBlocks(input: StatusViewInput, now: Date, ascii = false): Principa
           window: label(observation),
           bar: isCredits(observation) ? undefined : barFor(observation, decision.state, ascii),
           used: observation.metadata?.exhausted ? "exhausted (vendor)" : usedCell(observation, decision.state),
-          reset: blocked ? `until ${blockedUntilText(observation)}` : overdue ?? (countdown ? known : `resets in ${formatResetsIn(seconds as number)}`),
-          resetCoarse: blocked ? `until ${blockedUntilText(observation)}` : overdue ?? (countdown ? known : `resets in ${formatResetsInCoarse(seconds as number)}`),
+          reset: blocked ? `until ${blockedUntilText(observation)}` : overdue ?? (unstarted ? "not started" : countdown ? known : `resets in ${formatResetsIn(seconds as number)}`),
+          resetCoarse: blocked ? `until ${blockedUntilText(observation)}` : overdue ?? (unstarted ? "not started" : countdown ? known : `resets in ${formatResetsInCoarse(seconds as number)}`),
           state: isCredits(observation) ? "" : isVisibilityOnly(observation) && decision.state !== "UNKNOWN" ? "(unconfirmed)" : observation.metadata?.exhausted ? "FREEZE" : blocked ? "blocked" : decision.state === "NOT_ENFORCED" ? "not enforced" : decision.state,
           detail: detailLine(observation, reserveFor(policy.reserve, observation.meter_id), resetSeen.get(windowKey(observation)), freeResetUsed.get(windowKey(observation)), now),
           unknown,

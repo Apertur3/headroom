@@ -810,3 +810,27 @@ describe("gateFor/planFor/fillFor: unscheduled-reset notices (issue #20)", () =>
     } finally { store.close(); }
   });
 });
+
+describe("gateFor: unstarted weekly window", () => {
+  it("skips the plan-line check when weekly is fresh at 0% with no reset, fails closed above 0% and for fill", async () => {
+    const store = await open();
+    const now = new Date("2026-09-03T12:00:00Z");
+    const meter = "antigravity-2:claude-gpt";
+    try {
+      store.insert(fiveHour(0, now.toISOString(), null as unknown as string, meter));
+      store.insert(weekly(0, now.toISOString(), null as unknown as string, meter));
+      const unstarted = gateFor(store, [{ window: "5h", points: 10 }], meter, 10, true, now);
+      expect(unstarted.allowed).toBe(true);
+      expect(unstarted.unknown).toBeUndefined();
+
+      const fillUnstarted = gateFor(store, [{ window: "5h", points: 10 }], meter, 10, true, now, { allowance: "fill" });
+      expect(fillUnstarted.allowed).toBe(false);
+      expect(fillUnstarted.unknown).toBe(true);
+
+      store.insert(weekly(1, now.toISOString(), null as unknown as string, meter));
+      const usedNoReset = gateFor(store, [{ window: "5h", points: 10 }], meter, 10, true, now);
+      expect(usedNoReset.allowed).toBe(false);
+      expect(usedNoReset.unknown).toBe(true);
+    } finally { store.close(); }
+  });
+});

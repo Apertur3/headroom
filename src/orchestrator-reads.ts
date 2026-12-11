@@ -15,6 +15,7 @@ import {
   withOtherOwnerReservations, type CanDecision, type Policy, type ReserveEntry,
 } from "./policy.js";
 import { withPaceInfo } from "./pace.js";
+import { isUnstartedWindow } from "./pace-core.js";
 import { creditSource, creditsLapsed, isCurrentBankedResetObservation, usableCredits, type BankedCreditSource } from "./credits.js";
 import type { HeadroomStore } from "./store.js";
 import { disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Observation, type PaceState, type StoredObservation } from "./types.js";
@@ -504,7 +505,7 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
         if (long) {
           const weekly = freshnessGate(long, staleMinutes, now);
           if (!weekly.ok) return unknownWeekly(weekly.reason);
-          if (!long.resets_at || long.quantity?.used === undefined) return unknownWeekly("usage or reset unknown");
+          if (!isUnstartedWindow(long.quantity?.used, long.resets_at) && (!long.resets_at || long.quantity?.used === undefined)) return unknownWeekly("usage or reset unknown");
         } else if (store.hasReportedWindow(id, LONG_WINDOW_THRESHOLD_MINUTES)) return unknownWeekly("usage unknown");
       }
       if (usePlan && minutes === 300 && long?.resets_at && long.quantity?.used !== undefined) {
@@ -535,8 +536,9 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
         // owner, still needs this projection to run) and never silently
         // skipped once the window is close to reset (that is exactly when a
         // burst against the cap matters most). A window with no finite,
-        // future reset -- or with no recent burn history to project from --
-        // fails closed as UNKNOWN rather than falling through to "fits".
+        // future reset -- including an unstarted window -- or with no recent
+        // burn history to project from fails closed as UNKNOWN rather than
+        // falling through to "fits".
         const finiteReset = fiveHourRow.resets_at && Number.isFinite(Date.parse(fiveHourRow.resets_at)) && Date.parse(fiveHourRow.resets_at) > now.getTime();
         if (!finiteReset) return { allowed: false, reason: `5h fill needs a finite future reset for ${id}`, meters_checked: checked, unknown: true };
         const meterReserve = suspended ? 0 : reserveFor(options.reserves ?? {}, id);
