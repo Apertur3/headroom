@@ -1,5 +1,5 @@
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountsPath, accountsToml, discoverAccounts, readAccounts, setAccountEnabled, writeDiscoveredAccounts } from "../src/registry.js";
@@ -55,6 +55,20 @@ describe("disabled accounts", () => {
       expect(accounts.find((account) => account.name === "codex-main")?.enabled).toBeUndefined();
       expect(accountsToml(accounts)).toContain("enabled = false");
       expect(accountsToml(accounts)).not.toContain("enabled = true");
+    } finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; }
+  });
+
+  it("expands and preserves a configured Antigravity home through rediscovery", async () => {
+    root = await mkdtemp(join(tmpdir(), "headroom-registry-agy-home-"));
+    const previous = process.env.HEADROOM_HOME; process.env.HEADROOM_HOME = root;
+    try {
+      const named = { name: "antigravity-2", vendor: "antigravity", adapter: "native-ts", location: "agy", home: "~/.other-agy" } as const;
+      const defaultAccount = { name: "antigravity", vendor: "antigravity", adapter: "native-ts", location: "agy" } as const;
+      await writeFile(accountsPath(), accountsToml([defaultAccount, named]));
+      const expected = [defaultAccount, { ...named, home: join(homedir(), ".other-agy") }];
+      await expect(readAccounts()).resolves.toEqual(expected);
+      await writeDiscoveredAccounts([defaultAccount]);
+      await expect(readAccounts()).resolves.toEqual(expected);
     } finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; }
   });
 

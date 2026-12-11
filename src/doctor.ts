@@ -23,7 +23,7 @@ import { accountsPath, readAccounts } from "./registry.js";
 import { defaultPolicy } from "./policy.js";
 import { HeadroomStore } from "./store.js";
 import { updateNoticeLine } from "./update.js";
-import { isAccountEnabled, isLocalAccount, type Account, type ProviderAccount } from "./types.js";
+import { isAccountEnabled, isLocalAccount, usesAgyKeepalive, type Account, type ProviderAccount } from "./types.js";
 import { headroomVersion } from "./version.js";
 import { safeError } from "./security.js";
 import { MCP_ADD_COMMAND } from "./mcp-registration.js";
@@ -112,6 +112,7 @@ export async function credentialCheck(account: Account, grantsNeeded: Map<string
     return check("OK", `principal ${account.name} credential`, `credential readable through the Apple security tool${modified}`, "no action needed");
   }
   if (account.vendor === "gemini") return check("WARN", `principal ${account.name} credential`, GEMINI_RETIRED_REASON, "use: agy");
+  if (account.vendor === "antigravity" && !usesAgyKeepalive(account)) return check("INFO", `principal ${account.name} credential`, "authentication is owned by agy in the configured home", "no action needed");
   if (account.vendor === "antigravity") return check("INFO", `principal ${account.name} credential`, "authentication is owned by agy; see keepalive login state below", "run: agy if not logged in");
   if (account.vendor === "grok") {
     // `location` may name the token file itself or the directory holding it.
@@ -385,7 +386,7 @@ async function doctorChecksTail(output: DoctorCheck[], home: string, accounts: A
     ? check(verifiedNative ? "OK" : "INFO", "engine native hash", verifiedNative ? `verified (${native})` : `development binary (${native}) is not release-pinned`, verifiedNative ? "no action needed" : "install the published macOS package for a verified reader")
     : check(nativeFailure ? "FAIL" : "INFO", "engine native hash", nativeFailure ?? (process.platform === "darwin" ? "no native reader for this installation" : "the native reader (Antigravity) is macOS-only"), process.platform === "darwin" ? "reinstall headroomd" : "no action needed"));
 
-  if (accounts.some((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "antigravity")) {
+  if (accounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account))) {
     output.push(native
       ? check("OK", "Antigravity local reader", "native reader available; Gemini CLI is not required", "no action needed")
       : check("FAIL", "Antigravity local reader", nativeFailure ?? (process.platform === "darwin" ? "packaged native reader missing" : "packaged Antigravity reader is macOS-only"), process.platform === "darwin" ? "reinstall headroomd" : "use Antigravity with Headroom on macOS"));
@@ -409,9 +410,9 @@ async function doctorChecksTail(output: DoctorCheck[], home: string, accounts: A
       const served = legacy !== undefined && health.socket === legacy ? `${legacy} (older pipe name; the next daemon start uses ${path})` : path;
       output.push(check("OK", "daemon socket", served, "no action needed"));
       output.push(check("OK", "daemon health", "responding", "no action needed"));
-      const antigravity = accounts.find((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "antigravity");
+      const antigravity = accounts.find((account) => isAccountEnabled(account) && usesAgyKeepalive(account));
       const keepalive = health.keepalive;
-      if (!antigravity) output.push(check("OK", "Antigravity keepalive", "no Antigravity principal configured", "no action needed"));
+      if (!antigravity) output.push(check("OK", "Antigravity keepalive", "no Antigravity principal requires keepalive", "no action needed"));
       else if (!keepaliveEnabled) output.push(check("OK", "Antigravity keepalive", "disabled by policy; no agy process expected", "set antigravity_keepalive = true to enable warm local summaries"));
       else if (keepalive?.running && keepalive.pid) {
         const local = antigravity ? keepalive.local_reads?.[antigravity.name] : undefined;
@@ -433,7 +434,7 @@ async function doctorChecksTail(output: DoctorCheck[], home: string, accounts: A
       const level: DoctorLevel = daemon.status === "absent" ? "WARN" : "FAIL";
       output.push(check(level, "daemon socket", daemon.status === "absent" ? "not found" : "present but unresponsive", "headroom install-service"));
       output.push(check(level, "daemon health", daemon.status === "absent" ? "not available" : "present but unresponsive", "headroom install-service"));
-      if (accounts.some((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "antigravity")) output.push(keepaliveEnabled
+      if (accounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account))) output.push(keepaliveEnabled
         ? check("WARN", "Antigravity keepalive", "cannot inspect agy without a healthy daemon", "headroom install-service")
         : check("OK", "Antigravity keepalive", "disabled by policy; no agy process expected", "set antigravity_keepalive = true to enable warm local summaries"));
     }
