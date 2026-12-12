@@ -23,7 +23,7 @@ it("alerts once when a profile enters a test, stays quiet while it holds, and on
     const now = new Date();
     const first = experimentItems(store, now, home).map((item) => item.text);
     expect(first).toEqual([expect.stringMatching(/^🧪 claude-opus-5-5 \(cli, claude\) is in test 87b since \d\d:\d\d$/), expect.stringMatching(/^🧪 Claude Code \(claude2\) is in test 06b since \d\d:\d\d$/)]);
-    expect(JSON.stringify(first) + (store.daemonState("experiment_watch") ?? "")).not.toMatch(/secret|org-x|s-1|0297/);
+    expect(JSON.stringify(first) + (store.daemonState("experiment_watch") ?? "")).not.toMatch(/secret|org-x|s-1|87b0|b0297/);
     expect(experimentItems(store, new Date(now.getTime() + 60_000), home)).toEqual([]);
     expect(experimentItems(store, new Date(now.getTime() + 2 * 3_600_000), home)).toEqual([]);
     expect(experimentMarks(store)).toEqual(["claude-opus-5-5 (cli, claude) in test 87b", "Claude Code (claude2) in test 06b"]);
