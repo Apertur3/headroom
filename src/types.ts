@@ -38,6 +38,7 @@ export interface ProviderAccount {
   /** Optional explicit agy executable for the daemon-owned warm local probe. */
   agy_path?: string;
   home?: string;
+  unlock_keychain?: boolean;
   /** Optional principal name a third-party statusline collector
    * uses for this same profile, so the statusline snapshot
    * adapter can match its file to this principal when the collector's own

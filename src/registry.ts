@@ -14,7 +14,7 @@ function quoted(value: string): string { return JSON.stringify(value); }
 export function accountsToml(accounts: Account[]): string {
   return accounts.map((account) => isLocalAccount(account)
     ? ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), 'kind = "local"', `base_url = ${quoted(account.base_url)}`, ...(account.wake ? [`wake = ${quoted(account.wake)}`] : []), 'adapter = "native"', ""].join("\n")
-    : ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), `vendor = ${quoted(account.vendor)}`, `location = ${quoted(account.location)}`, `adapter = ${quoted(account.adapter)}`, ...(account.agy_path ? [`agy_path = ${quoted(account.agy_path)}`] : []), ...(account.home !== undefined ? [`home = ${quoted(account.home)}`] : []), ...(account.alias ? [`alias = ${quoted(account.alias)}`] : []), ...(account.keychain_service ? [`keychain_service = ${quoted(account.keychain_service)}`] : []), ...(account.keychain_account ? [`keychain_account = ${quoted(account.keychain_account)}`] : []), ""].join("\n")).join("\n");
+    : ["[[accounts]]", `name = ${quoted(account.name)}`, ...(account.enabled === false ? ["enabled = false"] : []), `vendor = ${quoted(account.vendor)}`, `location = ${quoted(account.location)}`, `adapter = ${quoted(account.adapter)}`, ...(account.agy_path ? [`agy_path = ${quoted(account.agy_path)}`] : []), ...(account.home !== undefined ? [`home = ${quoted(account.home)}`] : []), ...(account.unlock_keychain === true ? ["unlock_keychain = true"] : []), ...(account.alias ? [`alias = ${quoted(account.alias)}`] : []), ...(account.keychain_service ? [`keychain_service = ${quoted(account.keychain_service)}`] : []), ...(account.keychain_account ? [`keychain_account = ${quoted(account.keychain_account)}`] : []), ""].join("\n")).join("\n");
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -152,10 +152,10 @@ export async function readAccounts(): Promise<Account[]> {
     if (!line || line.startsWith("#")) continue;
     if (/^\[\[accounts\]\]\s*(?:#.*)?$/.test(line)) { if (current) accounts.push(validate(current)); current = {}; continue; }
     const stringMatch = /^(name|vendor|location|adapter|kind|base_url|wake|agy_path|home|alias|keychain_service|keychain_account)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(line);
-    const enabledMatch = /^enabled\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
-    if (!current || (!stringMatch && !enabledMatch)) throw new Error(`Invalid accounts.toml line: ${line}`);
+    const booleanMatch = /^(enabled|unlock_keychain)\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
+    if (!current || (!stringMatch && !booleanMatch)) throw new Error(`Invalid accounts.toml line: ${line}`);
     if (stringMatch) current[stringMatch[1]] = JSON.parse(`"${stringMatch[2]}"`) as string;
-    else current.enabled = enabledMatch![1];
+    else current[booleanMatch![1]] = booleanMatch![2];
   }
   if (current) accounts.push(validate(current));
   return accounts.map((account) => isLocalAccount(account) ? account : { ...account, location: expandHome(account.location) });
@@ -188,7 +188,7 @@ function validate(value: Record<string, string>): Account {
   // making the new registry default unambiguous.
   // The API-credit account is read by its own TypeScript adapter only; no engine can read its balance file.
   const adapter = value.vendor === "anthropic-api" || value.adapter === "native" ? (value.vendor === "antigravity" ? "engine" : "native-ts") : value.adapter;
-  return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), vendor: value.vendor, location: value.location, adapter, ...(value.agy_path ? { agy_path: expandHome(value.agy_path) } : {}), ...(value.home !== undefined ? { home: expandHome(value.home) } : {}), ...(value.alias ? { alias: value.alias } : {}), ...(value.keychain_service ? { keychain_service: value.keychain_service } : {}), ...(value.keychain_account ? { keychain_account: value.keychain_account } : {}) } as ProviderAccount;
+  return { name: value.name, ...(value.enabled === "false" ? { enabled: false } : {}), vendor: value.vendor, location: value.location, adapter, ...(value.agy_path ? { agy_path: expandHome(value.agy_path) } : {}), ...(value.home !== undefined ? { home: expandHome(value.home) } : {}), ...(value.unlock_keychain === "true" ? { unlock_keychain: true } : {}), ...(value.alias ? { alias: value.alias } : {}), ...(value.keychain_service ? { keychain_service: value.keychain_service } : {}), ...(value.keychain_account ? { keychain_account: value.keychain_account } : {}) } as ProviderAccount;
 }
 
 /** Changes only one entry's enabled line. This avoids a serialize/parse round

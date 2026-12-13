@@ -58,11 +58,11 @@ describe("disabled accounts", () => {
     } finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; }
   });
 
-  it("expands and preserves a configured Antigravity home through rediscovery", async () => {
+  it("expands and preserves a configured Antigravity home and keychain opt-in through rediscovery", async () => {
     root = await mkdtemp(join(tmpdir(), "headroom-registry-agy-home-"));
     const previous = process.env.HEADROOM_HOME; process.env.HEADROOM_HOME = root;
     try {
-      const named = { name: "antigravity-2", vendor: "antigravity", adapter: "native-ts", location: "agy", home: "~/.other-agy" } as const;
+      const named = { name: "antigravity-2", vendor: "antigravity", adapter: "native-ts", location: "agy", home: "~/.other-agy", unlock_keychain: true } as const;
       const defaultAccount = { name: "antigravity", vendor: "antigravity", adapter: "native-ts", location: "agy" } as const;
       await writeFile(accountsPath(), accountsToml([defaultAccount, named]));
       const expected = [defaultAccount, { ...named, home: join(homedir(), ".other-agy") }];

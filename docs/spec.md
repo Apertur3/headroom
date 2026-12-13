@@ -89,7 +89,7 @@ statusline ─┘        │            ├── native:local adapter (OpenAI-c
 
 Every `[[accounts]]` block has `name` and either provider `vendor`, `location`, and `adapter`, or
 local `kind = "local"`, `base_url`, and `adapter = "native"`. Provider blocks may also set
-`agy_path`, `alias`, and `home`; local blocks may set `wake`. `enabled` is optional on both shapes: absent
+`agy_path`, `alias`, `home`, and `unlock_keychain`. Local blocks may set `wake`. `enabled` is optional on both shapes: absent
 means enabled, while `enabled = false` keeps the principal configured but prevents every poll and
 current-capacity decision. `headroom accounts disable <name>` and `headroom accounts enable <name>`
 edit only that line in place. Status renders a parked principal as
@@ -100,6 +100,25 @@ For each additional Antigravity login, give its account a unique `name` and set
 expands to your home directory. Headroom reads these accounts with `agy usage`.
 Antigravity accounts without `home` use the warm reader when available, with
 `agy usage` as a fallback during daemon polling.
+
+**Second-HOME setup on macOS.** To prevent password dialogs after a restart,
+replace `<home>` with the absolute path of the dedicated second HOME and run
+these commands once. Never use your regular login home. An empty-password
+keychain is no stronger than the 0600 token file `agy` already keeps there.
+
+```sh
+K="<home>/Library/Keychains"
+mkdir -p "$K/archive"
+[ -f "$K/login.keychain-db" ] && mv "$K/login.keychain-db" "$K/archive/login.keychain-db.pre-empty"
+HOME="<home>" security create-keychain -p "" "$K/login.keychain-db"
+HOME="<home>" security set-keychain-settings "$K/login.keychain-db"
+HOME="<home>" security default-keychain -s "$K/login.keychain-db"
+HOME="<home>" security list-keychains -s "$K/login.keychain-db"
+```
+
+Set `unlock_keychain = true` alongside `home` in that account's block.
+Headroom skips `agy usage` and reports failed lanes if the unlock fails.
+Leave the flag unset for a password-protected keychain.
 
 - **Daemon.** Unix socket `~/.headroom/headroom.sock` on macOS and Linux, or named pipe
   `\\.\pipe\headroom-<digest of user and home>` on Windows, JSON-RPC. POSIX sockets are mode 0600; Windows
