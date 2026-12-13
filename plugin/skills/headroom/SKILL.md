@@ -35,9 +35,9 @@ agreement you run what it names. Then show `headroom --json` once and explain th
 ## Scoped models gate on their own meter
 
 A vendor can cap one model separately from the account. A YES on the account meter says nothing about that model.
-Before using a capped model, gate on its own meter: `headroom gate --model fable --need wk:5 --owner NAME`. When that
+Before using a capped model, gate on its own meter: `headroom gate --meter PRINCIPAL:fable --need wk:5 --owner NAME`. When that
 meter reads UNKNOWN the answer is no, not "use the account figure". When a meter cannot be read at all, ask the user
-to run `/usage` in Claude Code and paste the panel into `headroom usage --paste`; that turns the bar they can see into
+to open the usage panel in Claude Code and paste it into `headroom usage --paste`; that turns the bar they can see into
 a real reading instead of working blind.
 
 ## Commands
