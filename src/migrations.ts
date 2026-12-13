@@ -292,9 +292,35 @@ const ADD_LEASE_WINDOW_SPEND: Migration = {
   },
 };
 
+export const WINDOW_DURATION = "COALESCE(CAST(json_extract(window_json, '$.minutes') AS TEXT), 'none')";
+export const WINDOW_CLASS = `CASE WHEN source = 'manual' THEN 1 WHEN freshness IN ('fresh','not_enforced') THEN 2 ELSE 0 END`;
+
+const INDEX_OBSERVATIONS: Migration = {
+  version: 9,
+  description: "Seek current windows, poll predecessors, burn samples and lane history",
+  up(db) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS observations_window ON observations(meter_id, ${WINDOW_DURATION}, ${WINDOW_CLASS}, fetched_at)
+        WHERE COALESCE(json_extract(metadata_json, '$.exhausted_ignored'), 0) = 0;
+      CREATE INDEX IF NOT EXISTS observations_previous ON observations(meter_id) WHERE window_json IS NULL OR window_json = 'null';
+      CREATE INDEX IF NOT EXISTS observations_burn ON observations(meter_id, julianday(fetched_at)) WHERE freshness = 'fresh';
+      CREATE INDEX IF NOT EXISTS observations_lanes ON observations(principal_id, meter_id, window_json, fetched_at);
+      CREATE INDEX IF NOT EXISTS observations_retired ON observations(json_extract(metadata_json, '$.retired'), meter_id, fetched_at)
+        WHERE json_extract(metadata_json, '$.retired') = 1;
+      CREATE INDEX IF NOT EXISTS observations_peer ON observations(meter_id, freshness = 'failed', fetched_at);
+      CREATE INDEX IF NOT EXISTS observations_reported ON observations(meter_id, CAST(json_extract(window_json, '$.minutes') AS INTEGER));
+      CREATE INDEX IF NOT EXISTS observations_fresh ON observations(fetched_at) WHERE freshness = 'fresh';
+      CREATE INDEX IF NOT EXISTS observations_exhausted ON observations(meter_id) WHERE json_extract(metadata_json, '$.exhausted') = 1;
+      CREATE INDEX IF NOT EXISTS observations_lease ON observations(meter_id, json_extract(window_json, '$.minutes'), json_extract(window_json, '$.kind'))
+        WHERE json_extract(window_json, '$.enforcement') = 'hard' AND json_extract(window_json, '$.kind') IN ('fixed', 'rolling')
+        AND json_extract(quantity_json, '$.unit') = 'percent' AND json_extract(window_json, '$.minutes') > 0;
+    `);
+  },
+};
+
 /** Every migration, in ascending version order. Append here; never insert or
  * edit in place. */
-export const MIGRATIONS: Migration[] = [BASELINE, ADD_EVENT_METADATA, ADD_KNOWN_MODELS, ADD_HEARTBEATS_AND_TIMERS, ADD_TIMER_DELIVERY_ATTEMPTS, ADD_TIMER_CLAIM_RECOVERY, ADD_TIMER_DELIVERY_ID, ADD_LEASE_WINDOW_SPEND];
+export const MIGRATIONS: Migration[] = [BASELINE, ADD_EVENT_METADATA, ADD_KNOWN_MODELS, ADD_HEARTBEATS_AND_TIMERS, ADD_TIMER_DELIVERY_ATTEMPTS, ADD_TIMER_CLAIM_RECOVERY, ADD_TIMER_DELIVERY_ID, ADD_LEASE_WINDOW_SPEND, INDEX_OBSERVATIONS];
 
 /** The highest schema version this binary knows how to open and migrate to. */
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

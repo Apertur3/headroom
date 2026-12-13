@@ -104,6 +104,10 @@ describe("schema migrations", () => {
     const store = await HeadroomStore.open(home);
     try {
       expect(store.schemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
+      const indexes = store["db"].prepare("PRAGMA index_list(observations)").all().map(row => row.name);
+      expect(indexes).toEqual(expect.arrayContaining(["observations_window", "observations_previous", "observations_peer",
+        "observations_lanes", "observations_burn", "observations_retired", "observations_reported", "observations_lease",
+        "observations_fresh", "observations_exhausted"]));
       expect(store.history("codex-main:main", "2026-09-01T00:00:00Z")).toHaveLength(1);
       expect(store.events("2026-09-01T00:00:00Z")).toHaveLength(1);
       expect(store.leases("codex-main:main")).toHaveLength(1);

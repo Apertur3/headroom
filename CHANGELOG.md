@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Large quota histories no longer make the daemon rank every reading during polls and status checks, keeping health replies responsive (#218).
+
 - A fresh window at 0% used with no reset instant (not yet started) now reads as HARVEST ("not started") in status and `headroom line`, and no longer makes the weekly plan-line gate unknown.
 
 ## [0.2.29] - 2026-12-10

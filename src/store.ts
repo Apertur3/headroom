@@ -13,7 +13,7 @@ import { defaultPolicy, isAcceptedLaneReading, paceDecision } from "./policy.js"
 import type { BurnInfo } from "./pace.js";
 import { leastSquaresBurnPerHour, emptyInSeconds } from "./pace.js";
 import { attributeSpend, summarizeLearnedCost, type LearnedCost } from "./cost.js";
-import { CURRENT_SCHEMA_VERSION, HEARTBEATS_SCHEMA_VERSION, LEASE_WINDOW_SPEND_SCHEMA_VERSION, NewerSchemaError, runMigrations, schemaVersion, TIMER_DELIVERY_SCHEMA_VERSION } from "./migrations.js";
+import { CURRENT_SCHEMA_VERSION, HEARTBEATS_SCHEMA_VERSION, LEASE_WINDOW_SPEND_SCHEMA_VERSION, NewerSchemaError, runMigrations, schemaVersion, TIMER_DELIVERY_SCHEMA_VERSION, WINDOW_CLASS, WINDOW_DURATION } from "./migrations.js";
 import { isReservedSessionId, redact, serializeInboxEnvelope, SAFE_READ_MAX_BYTES, SESSION_ID_PATTERN, TIMER_DELIVERY_FROM, TIMER_DELIVERY_KIND } from "./security.js";
 import { creditSource, creditsLapsed, isCreditsObservation, usableCredits, type BankedCreditSource } from "./credits.js";
 
@@ -816,8 +816,7 @@ export class HeadroomStore {
       for (const [meter, rows] of byMeter) {
         // An incomplete vendor picture must not retire a sibling window while this meter is held for inconsistent reset identities.
         if (rows.some((row) => this.vendorWindowSuspect(row))) continue;
-        const present = explicit.get(meter)!; // The full latest read below is costly; skip it when no window outside this poll was ever seen.
-        if (!this.prepared("SELECT 1 FROM observations WHERE meter_id = ? AND window_json IS NOT NULL AND window_json <> 'null' AND COALESCE(json_extract(window_json, '$.minutes'), 0) NOT IN (SELECT value FROM json_each(?)) LIMIT 1").get(meter, JSON.stringify([...present]))) continue;
+        const present = explicit.get(meter)!;
         for (const old of this.latestPerWindow(meter)) {
           // A window without a length (an older parser's reading) is retired too.
           if (!old.window || present.has(old.window.minutes ?? 0) || old.metadata?.retired) continue;
@@ -1628,34 +1627,6 @@ export class HeadroomStore {
     return this.prepared("SELECT * FROM observations WHERE meter_id = ? AND fetched_at >= ? ORDER BY fetched_at ASC, id ASC").all(meterId, since).map(observationFromRow);
   }
 
-  /**
-   * The observations table is an append-only history. Current status must have
-   * one row per meter and duration, chosen by the vendor fetch timestamp (not
-   * insertion order), preferring a fresh (or not_enforced -- see below) reading
-   * over anything else at any fetched_at. A stale/failed source that keeps
-   * re-reporting the exact same old event on every poll (Codex's session-log
-   * rate-limit fallback re-reading an unchanged log file, for one) must never
-   * eclipse a later fresh reading just because it happens to get re-inserted
-   * after it -- and a fresh reading is only ever missing in favor of a
-   * non-fresh one when no fresh reading exists for that window at all. A
-   * duration is the user-visible window identity: a 5h rolling and a 5h fixed
-   * window are still the same current 5h allowance.
-   *
-   * `not_enforced` shares fresh's top rank (tie-broken by fetched_at like any
-   * other pair in that tier): it is a vendor-confirmed CURRENT statement about
-   * this window -- "no bucket for it in this response" (issue #55's rolling
-   * 5h case), "no cap on it at all" (claude-main:routines), or "no
-   * bucket/entry for it in this response" (Codex Spark going idle) -- not a
-   * gap to be filled by an older reading. A genuinely idle rolling window
-   * that used to carry real usage must have that old percentage replaced by
-   * the new not_enforced reading, the same poll it goes idle, rather than
-   * freezing in place until it ages into a misleading "stale Nm": that
-   * freeze (and the synthesized-100% workaround it once justified for issue
-   * #55) was the underlying bug in both cases. A later real, fresh percent
-   * reading for the same window still displaces a not_enforced one exactly
-   * like it displaces another fresh one, since the tie-break is fetched_at
-   * DESC either way.
-   */
   /** Whether this meter has ever reported a window at least `minutes` long.
    * latestPerWindow() has no row for a window a newer windowless failure replaced, so a caller
    * that must fail closed on a missing window uses this to tell "failed
@@ -1665,36 +1636,43 @@ export class HeadroomStore {
       .get(meterId, minutes) !== undefined;
   }
 
+  /** One reading per meter and duration (fixed and rolling share a slot).
+   * Fetch time wins over insertion order. A vendor-confirmed not_enforced
+   * replaces old usage just like fresh, while stale replays cannot. */
   latestPerWindow(meterId?: string): StoredObservation[] {
-    // The unfiltered read ranks every observation (~0.6 s at 200k rows) and one notify round asks several times: reuse it until
-    // any write here (total_changes), a write by another process (data_version), or 30 s, since its SQL reads the clock.
+    // Invalidate on local or external writes, and after 30 s for clock-dependent rules.
     const key = meterId === undefined ? JSON.stringify([this.prepared("SELECT total_changes()").get(), this.prepared("PRAGMA data_version").get()]) : undefined;
     if (key && this.latestCache?.key === key && Date.now() - this.latestCache.at < 30_000) return structuredClone(this.latestCache.rows);
+    // Seek the next distinct meter and duration, skipping the history between keys.
+    // Only three rows can win: the newest manual (older ones are superseded),
+    // newest fresh/not_enforced vendor or paste, and newest fallback (including
+    // a failure, which can gain priority only when newest overall).
     const filter = meterId === undefined
-      ? "WHERE COALESCE(json_extract(metadata_json, '$.exhausted_ignored'), 0) = 0"
-      : "WHERE meter_id = ? AND COALESCE(json_extract(metadata_json, '$.exhausted_ignored'), 0) = 0";
-    // Ranks ids only and joins the winners' full rows back: sorting every
-    // observation's JSON columns through the window function made this the
-    // daemon's slowest synchronous read, long enough to stall health replies.
-    const rows = this.prepared(`WITH ranked AS (
+      ? "SELECT MIN(meter_id) FROM observations UNION ALL SELECT (SELECT MIN(meter_id) FROM observations WHERE meter_id > m) FROM meters WHERE m IS NOT NULL"
+      : "SELECT ?";
+    const eligible = "COALESCE(json_extract(metadata_json, '$.exhausted_ignored'), 0) = 0";
+    const rows = this.prepared(`WITH RECURSIVE meters(m) AS (${filter}),
+    windows(m, duration) AS (
+      SELECT m, (SELECT ${WINDOW_DURATION} FROM observations WHERE meter_id = m AND ${eligible} ORDER BY ${WINDOW_DURATION} LIMIT 1) FROM meters
+      UNION ALL
+      SELECT m, (SELECT ${WINDOW_DURATION} FROM observations WHERE meter_id = m AND ${eligible} AND ${WINDOW_DURATION} > duration ORDER BY ${WINDOW_DURATION} LIMIT 1)
+      FROM windows WHERE duration IS NOT NULL
+    ), classes(priority) AS (VALUES (0),(1),(2)), candidates AS MATERIALIZED (
+      SELECT (SELECT id FROM observations WHERE meter_id = m AND ${eligible} AND ${WINDOW_DURATION} = duration
+        AND ${WINDOW_CLASS} = priority ORDER BY fetched_at DESC, id DESC LIMIT 1) AS candidate
+      FROM windows CROSS JOIN classes WHERE duration IS NOT NULL
+    ), ranked AS (
       SELECT id, ROW_NUMBER() OVER (
-        PARTITION BY meter_id, COALESCE(CAST(json_extract(window_json, '$.minutes') AS TEXT), 'none')
-        -- A later manual entry supersedes an earlier one, including a clear.
-        -- A cleared/expired manual fact does not hide a newer failed poll:
-        -- rank it beside that failure so the newer row can explain the live
-        -- state rather than leaving this meter blank after filtering.
-        -- A window's newest failed row ranks with fresh, so an older fresh
-        -- row for the same window cannot outrank it and then be hidden by it
-        -- below, which left the window missing from status: a failed weekly
-        -- must read as UNKNOWN, never vanish. A newer row of any freshness
-        -- outranks it again. A windowless failure (it shares its partition with count meters) keeps the lower rank.
+        PARTITION BY meter_id, ${WINDOW_DURATION}
+        -- Promote only the newest windowed failure. A superseded manual
+        -- or a cleared/expired one followed by failure loses priority.
         ORDER BY (CASE WHEN (freshness = 'fresh' OR freshness = 'not_enforced' OR (freshness = 'failed' AND json_extract(window_json, '$.minutes') IS NOT NULL
                            -- ...but only while no newer row of any freshness exists for the window.
                            AND NOT EXISTS (
                              SELECT 1 FROM observations AS newer_any
                              WHERE newer_any.meter_id = observations.meter_id
                                AND COALESCE(CAST(json_extract(newer_any.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(observations.window_json, '$.minutes') AS TEXT), 'none')
-                               AND (newer_any.fetched_at > observations.fetched_at OR (newer_any.fetched_at = observations.fetched_at AND newer_any.id > observations.id))
+                               AND (newer_any.fetched_at, newer_any.id) > (observations.fetched_at, observations.id)
                            )))
                          AND NOT (source = 'manual' AND (
                            EXISTS (
@@ -1702,7 +1680,7 @@ export class HeadroomStore {
                              WHERE newer_manual.meter_id = observations.meter_id
                                AND COALESCE(CAST(json_extract(newer_manual.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(observations.window_json, '$.minutes') AS TEXT), 'none')
                                AND newer_manual.source = 'manual'
-                               AND (newer_manual.fetched_at > observations.fetched_at OR (newer_manual.fetched_at = observations.fetched_at AND newer_manual.id > observations.id))
+                               AND (newer_manual.fetched_at, newer_manual.id) > (observations.fetched_at, observations.id)
                            )
                            OR ((COALESCE(json_extract(metadata_json, '$.manual_cleared'), 0) = 1 OR (resets_at IS NOT NULL AND julianday(resets_at) <= julianday('now')))
                              AND EXISTS (
@@ -1710,12 +1688,12 @@ export class HeadroomStore {
                                WHERE newer_failed.meter_id = observations.meter_id
                                  AND COALESCE(CAST(json_extract(newer_failed.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(observations.window_json, '$.minutes') AS TEXT), 'none')
                                  AND newer_failed.freshness = 'failed'
-                                 AND (newer_failed.fetched_at > observations.fetched_at OR (newer_failed.fetched_at = observations.fetched_at AND newer_failed.id > observations.id))
+                                 AND (newer_failed.fetched_at, newer_failed.id) > (observations.fetched_at, observations.id)
                              ))
                          ))
                       THEN 0 ELSE 1 END), fetched_at DESC, id DESC
       ) AS row_number
-      FROM observations ${filter}
+      FROM observations WHERE id IN (SELECT candidate FROM candidates)
     ) SELECT current.* FROM ranked JOIN observations AS current ON current.id = ranked.id
       WHERE ranked.row_number = 1
         AND NOT EXISTS (
@@ -1723,7 +1701,7 @@ export class HeadroomStore {
           WHERE retired.meter_id = current.meter_id
             AND COALESCE(CAST(json_extract(retired.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(current.window_json, '$.minutes') AS TEXT), 'none')
             AND json_extract(retired.metadata_json, '$.retired') = 1
-            AND (retired.fetched_at > current.fetched_at OR (retired.fetched_at = current.fetched_at AND retired.id >= current.id))
+            AND (retired.fetched_at, retired.id) >= (current.fetched_at, current.id)
         )
         -- A transport/auth failure has no vendor window. It replaces an older
         -- successful read for the whole meter; an older failure must not add a
@@ -1735,15 +1713,12 @@ export class HeadroomStore {
         AND NOT EXISTS (
           SELECT 1 FROM observations AS peer
           WHERE peer.meter_id = current.meter_id
-            AND (
-              (current.freshness = 'failed' AND peer.freshness <> 'failed')
-              OR (current.freshness <> 'failed' AND peer.freshness = 'failed')
-            )
+            AND (peer.freshness = 'failed') = (current.freshness <> 'failed')
             AND (
               current.window_json IS NULL OR current.window_json = 'null' OR peer.window_json IS NULL OR peer.window_json = 'null'
               OR COALESCE(CAST(json_extract(peer.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(current.window_json, '$.minutes') AS TEXT), 'none')
             )
-            AND (peer.fetched_at > current.fetched_at OR (peer.fetched_at = current.fetched_at AND peer.id > current.id))
+            AND (peer.fetched_at, peer.id) > (current.fetched_at, current.id)
             -- A pasted reading stays authoritative for an hour. A live manual
             -- banked-reset entry stays authoritative until it is cleared,
             -- superseded, or expires: a later failed vendor poll must never
@@ -1783,14 +1758,21 @@ export class HeadroomStore {
    * reading (or after its first attempt, if it never had one) is dropped.
    * Feeds the stale-lane canary.
    *
-   * Cost: one grouped scan of observations without JSON functions, plus one
-   * indexed (meter_id, fetched_at) walk per lane that stops at its first
-   * accepted row.
+   * Seek the first attempt in each group. Advance the window, then
+   * the meter, then the principal, skipping intervening history.
    */
   laneLastAccepted(): LaneRecord[] {
-    const groups = this.prepared(`SELECT principal_id, meter_id, window_json, MIN(fetched_at) AS first_at
-      FROM observations WHERE source NOT IN ('manual', 'paste')
-      GROUP BY principal_id, meter_id, window_json`).all() as Array<{ principal_id: string; meter_id: string; window_json: string | null; first_at: string }>;
+    const first = (where: string) => `(SELECT id FROM observations WHERE source NOT IN ('manual', 'paste') AND ${where}
+      ORDER BY principal_id, meter_id, window_json, fetched_at LIMIT 1)`;
+    const groups = this.prepared(`WITH RECURSIVE lanes AS (
+      SELECT principal_id, meter_id, window_json, fetched_at AS first_at FROM observations WHERE id = ${first("principal_id = (SELECT MIN(principal_id) FROM observations WHERE source NOT IN ('manual', 'paste'))")}
+      UNION ALL
+      SELECT o.principal_id, o.meter_id, o.window_json, o.fetched_at FROM lanes l CROSS JOIN observations o
+      WHERE o.id = COALESCE(
+        ${first("principal_id = l.principal_id AND meter_id = l.meter_id AND window_json > COALESCE(l.window_json, '')")},
+        ${first("principal_id = l.principal_id AND meter_id > l.meter_id")},
+        ${first("principal_id > l.principal_id")})
+    ) SELECT * FROM lanes`).all() as Array<{ principal_id: string; meter_id: string; window_json: string | null; first_at: string }>;
     const lanes = new Map<string, LaneRecord & { windowless: boolean }>();
     for (const group of groups) {
       let minutes: number | null = null;
@@ -1805,9 +1787,8 @@ export class HeadroomStore {
     }
     const windowedMeters = new Set([...lanes.values()].filter((lane) => !lane.windowless).map((lane) => lane.meter_id));
     const retired = new Map<string, string>();
-    for (const row of this.prepared(`SELECT principal_id, meter_id, CAST(json_extract(window_json, '$.minutes') AS INTEGER) AS window_minutes, MAX(fetched_at) AS at
-      FROM observations WHERE metadata_json LIKE '%retired%' AND json_extract(metadata_json, '$.retired') = 1 AND json_extract(window_json, '$.minutes') IS NOT NULL
-      GROUP BY principal_id, meter_id, window_minutes`).all() as Array<{ principal_id: string; meter_id: string; window_minutes: number; at: string }>) {
+    for (const row of this.prepared(`SELECT principal_id, meter_id, CAST(json_extract(window_json, '$.minutes') AS INTEGER) AS window_minutes, fetched_at AS at
+      FROM observations WHERE metadata_json LIKE '%retired%' AND json_extract(metadata_json, '$.retired') = 1 AND json_extract(window_json, '$.minutes') IS NOT NULL`).all() as Array<{ principal_id: string; meter_id: string; window_minutes: number; at: string }>) {
       const key = `${canonicalMeterId(row.principal_id, row.meter_id)}|${row.window_minutes}`;
       if (!retired.has(key) || retired.get(key)! < row.at) retired.set(key, row.at);
     }
@@ -1832,11 +1813,11 @@ export class HeadroomStore {
     const windowless = lane.window_minutes <= 0;
     const placeholders = lane.meter_ids.map(() => "?").join(",");
     const statement = this.prepared(`SELECT * FROM observations WHERE meter_id IN (${placeholders}) AND (freshness IN ('fresh', 'not_enforced') OR (freshness = 'failed' AND metadata_json LIKE '%blocked_by_weekly%')) AND source NOT IN ('manual', 'paste')
-      AND ${windowless ? "json_extract(window_json, '$.minutes') IS NULL AND window_json IS NOT NULL" : "CAST(json_extract(window_json, '$.minutes') AS INTEGER) = ?"} AND (fetched_at < ? OR (fetched_at = ? AND id < ?))
+      AND ${windowless ? "json_extract(window_json, '$.minutes') IS NULL AND window_json IS NOT NULL" : "CAST(json_extract(window_json, '$.minutes') AS INTEGER) = ?"} AND (fetched_at, id) < (?, ?)
       ORDER BY fetched_at DESC, id DESC LIMIT 50`);
     let cursorAt = "￿"; let cursorId = Number.MAX_SAFE_INTEGER;
     for (;;) {
-      const rows = statement.all(...lane.meter_ids, ...(windowless ? [] : [lane.window_minutes]), cursorAt, cursorAt, cursorId) as Row[];
+      const rows = statement.all(...lane.meter_ids, ...(windowless ? [] : [lane.window_minutes]), cursorAt, cursorId) as Row[];
       for (const row of rows) { const observation = observationFromRow(row); if (isAcceptedLaneReading(observation)) return observation.fetched_at; }
       if (rows.length < 50) return null;
       const last = rows[rows.length - 1]; cursorAt = String(last.fetched_at); cursorId = Number(last.id);
