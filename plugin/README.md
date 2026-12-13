@@ -23,9 +23,8 @@ its output. What Headroom handles:
   keeps no credentials of its own and redacts tokens, cookies and, by default, email addresses from its output.
 - **Sends:** read-only usage requests to the vendors you configured (for example Anthropic, OpenAI, Google), with your
   own login, identified as `headroomd/<version>`. No prompts, no files, no account changes. Notifications go only to
-  channels you set up yourself. A once-a-day npm version check carries no account data (`update_check = false` turns
-  it off). No telemetry, no analytics, and nothing goes to a server run by the Headroom project.
-- **Keeps:** a history of usage readings in a local database on your computer (under `~/.headroom` by default), so it can show
+  channels you set up yourself. A once-a-day version check carries no account data and can be turned off. No telemetry, no analytics, and nothing goes to a server run by the Headroom project.
+- **Keeps:** a history of usage readings in a local database on your computer (in Headroom's own folder in your home directory by default), so it can show
   trends and pace. You can delete it at any time. Nothing is kept anywhere else.
 
 Full details: https://github.com/Apertur3/headroom#vendor-endpoints-and-your-accounts and
