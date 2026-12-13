@@ -103,17 +103,18 @@ Antigravity accounts without `home` use the warm reader when available, with
 
 **Second-HOME setup on macOS.** To prevent password dialogs after a restart,
 replace `<home>` with the absolute path of the dedicated second HOME and run
-these commands once. Never use your regular login home. An empty-password
+these commands once from a Terminal window (a desktop session). The keychain must
+not be named `login.keychain-db`: macOS ignores an empty password on a keychain
+with that name. Never use your regular login home. An empty-password
 keychain is no stronger than the 0600 token file `agy` already keeps there.
 
 ```sh
-K="<home>/Library/Keychains"
-mkdir -p "$K/archive"
-[ -f "$K/login.keychain-db" ] && mv "$K/login.keychain-db" "$K/archive/login.keychain-db.pre-empty"
-HOME="<home>" security create-keychain -p "" "$K/login.keychain-db"
-HOME="<home>" security set-keychain-settings "$K/login.keychain-db"
-HOME="<home>" security default-keychain -s "$K/login.keychain-db"
-HOME="<home>" security list-keychains -s "$K/login.keychain-db"
+K="<home>/Library/Keychains/headroom-agy.keychain-db"
+mkdir -p "<home>/Library/Keychains"
+HOME="<home>" security create-keychain -p "" "$K"
+HOME="<home>" security set-keychain-settings "$K"
+HOME="<home>" security default-keychain -s "$K"
+HOME="<home>" security list-keychains -s "$K"
 ```
 
 Set `unlock_keychain = true` alongside `home` in that account's block.

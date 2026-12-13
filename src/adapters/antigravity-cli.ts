@@ -33,7 +33,7 @@ export function parseAgyUsageOutput(text: string): AntigravityPayload {
 export async function observeAgyUsage(account: ProviderAccount, run?: AgyRunner, platform = process.platform): Promise<Observation[]> {
   const env = { ...process.env, HOME: account.home ?? homedir() };
   if (account.home !== undefined && account.unlock_keychain === true && platform === "darwin") {
-    const keychain = join(account.home, "Library/Keychains/login.keychain-db");
+    const keychain = join(account.home, "Library/Keychains/headroom-agy.keychain-db");
     try {
       // The fixed system tool is root-owned. Keep runAgy's ownership check for configured binaries.
       await (run ?? execAgy)("/usr/bin/security", ["unlock-keychain", "-p", "", keychain], {
