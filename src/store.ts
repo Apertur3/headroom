@@ -1846,6 +1846,12 @@ export class HeadroomStore {
     return row ? observationFromRow(row) : undefined;
   }
 
+  /** Whether a weekly or unscheduled reset of any meter of this principal was seen after `since` (a reserve's `unless = "reset_seen"`). */
+  resetSeenSince(principal: string, since: string): boolean {
+    return this.prepared(`SELECT 1 FROM events WHERE instr(meter_id, ?) = 1 AND kind = 'reset_seen' AND julianday(created_at) > julianday(?)
+      AND (json_extract(metadata_json, '$.window_minutes') = 10080 OR json_extract(metadata_json, '$.unscheduled') = 1) LIMIT 1`).get(`${principal}:`, since) !== undefined;
+  }
+
   events(since: string): HeadroomEvent[] { return this.prepared("SELECT * FROM events WHERE created_at >= ? ORDER BY created_at ASC").all(since).map(eventFromRow); }
 
   /** One stored event by its durable ID. Notification compatibility uses this

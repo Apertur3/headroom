@@ -167,7 +167,7 @@ Leave the flag unset for a password-protected keychain.
   date-only expiry is midnight UTC on that date.
 - `headroom plan --meter <meter_id> --until reset [--reserve <percent>] [--target <points>] [--json]`.
 - `headroom policy show [--json]`; `headroom policy set reserve <meter> <percent> --reason "<text>"
-  [--until <ISO|+7d>] [--unless banked_reset_available] [--json]`; `headroom policy clear reserve
+  [--until <ISO|+7d>] [--unless banked_reset_available|reset_seen] [--json]`; `headroom policy clear reserve
   <meter> [--json]`; `headroom policy set freeze_reserve_pct <n> [--reason "<text>"] [--until
   <ISO|+7d>] [--json]`. Dated/reasoned reserves (see docs/concepts.md); edits policy.toml atomically
   (0600, timestamped `.bak-` first, comments and other keys preserved).
