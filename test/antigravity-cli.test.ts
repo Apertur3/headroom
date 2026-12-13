@@ -86,7 +86,7 @@ it("fails all lanes without starting agy when the keychain refuses", async () =>
   const rows = await observeAgyUsage(guarded, run, "darwin");
   expect(run).toHaveBeenCalledTimes(1);
   expect(run).toHaveBeenCalledWith("/usr/bin/security",
-    ["unlock-keychain", "-p", "", join(guarded.home, "Library/Keychains/login.keychain-db")],
+    ["unlock-keychain", "-p", "", join(guarded.home, "Library/Keychains/headroom-agy.keychain-db")],
     expect.objectContaining({ timeout: 5_000, env: expect.objectContaining({ HOME: guarded.home }) }));
   expect(rows).toHaveLength(4);
   for (const row of rows) expect(row).toMatchObject({
