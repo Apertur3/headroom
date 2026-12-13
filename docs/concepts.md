@@ -385,7 +385,7 @@ are easy to confuse. `freeze_reserve_pct` is a **pace** threshold: once a window
 reaches `100 - freeze_reserve_pct`, that window's pace state becomes FREEZE, for every caller
 equally. The `[reserve]` table is a **decision floor** per meter -- `"claude-main:fable" = 10`
 protects 10% of every window of that meter, `"*"` sets the default for meters without their own
-entry, and values run 0 through 90. `gate`, `fill`, `route` and `can` all treat `remaining -
+entry, and values run 0 through 100 (100 holds the meter: nothing may be spent from it until the entry is cleared or expires). `gate`, `fill`, `route` and `can` all treat `remaining -
 reserve` (floored at 0) as the capacity they may spend: `gate` refuses a need that would cross into
 it and names it in the reason, `fill` counts lanes only above it, `route` ranks with it removed and
 skips a meter whose usable remaining is 0, and `can` answers NO when the expected cost would cross

@@ -273,7 +273,7 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
   // protected floor the operator believes is set. Checked against the
   // ORIGINAL configured percent, not the expiry-resolved one below, so an
   // out-of-range entry is still caught once it lapses.
-  if (Object.entries(reserveMeta).some(([key, entry]) => key !== "freeze_reserve_pct" && (!Number.isFinite(entry.percent) || entry.percent < 0 || entry.percent > 90))) throw new Error("Invalid Headroom policy");
+  if (Object.entries(reserveMeta).some(([key, entry]) => key !== "freeze_reserve_pct" && (!Number.isFinite(entry.percent) || entry.percent < 0 || entry.percent > 100))) throw new Error("Invalid Headroom policy");
   // Resolve every reserve_meta entry (both the plain bare form and the
   // dated/reasoned one -- both now live in reserveMeta uniformly) into the
   // plain numeric `reserve` record every existing caller already reads. An
@@ -285,7 +285,7 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
     reserves[key] = reserveEntryExpired(entry, now) ? 0 : entry.percent;
   }
   if (freezeReserveMeta) reserveMeta.freeze_reserve_pct = { percent: freeze, ...freezeReserveMeta };
-  if (!Number.isFinite(freeze) || freeze < 0 || freeze > 100 || !Number.isFinite(grace) || grace < 0 || grace > 1 || !Number.isFinite(stale) || stale <= 0 || !Number.isFinite(interval) || interval <= 0 || Object.values(principalIntervals).some((value) => !Number.isFinite(value) || value <= 0) || Object.values(reserves).some((value) => !Number.isFinite(value) || value < 0 || value > 90) || (canaryStaleAfterHours !== undefined && (!Number.isFinite(canaryStaleAfterHours) || canaryStaleAfterHours < 0.25 || canaryStaleAfterHours > 720)) || (agyMaxAgeMinutes !== undefined && (!Number.isFinite(agyMaxAgeMinutes) || agyMaxAgeMinutes < 1 || agyMaxAgeMinutes > 1440))) throw new Error("Invalid Headroom policy");
+  if (!Number.isFinite(freeze) || freeze < 0 || freeze > 100 || !Number.isFinite(grace) || grace < 0 || grace > 1 || !Number.isFinite(stale) || stale <= 0 || !Number.isFinite(interval) || interval <= 0 || Object.values(principalIntervals).some((value) => !Number.isFinite(value) || value <= 0) || Object.values(reserves).some((value) => !Number.isFinite(value) || value < 0 || value > 100) || (canaryStaleAfterHours !== undefined && (!Number.isFinite(canaryStaleAfterHours) || canaryStaleAfterHours < 0.25 || canaryStaleAfterHours > 720)) || (agyMaxAgeMinutes !== undefined && (!Number.isFinite(agyMaxAgeMinutes) || agyMaxAgeMinutes < 1 || agyMaxAgeMinutes > 1440))) throw new Error("Invalid Headroom policy");
   return { freeze_reserve_pct: freeze, pace_grace_fraction: grace, staleness_minutes: stale, poll_interval_minutes: interval, principal_intervals: principalIntervals, reserve: reserves, reserve_meta: reserveMeta, antigravity_keepalive: antigravityKeepalive ?? defaultPolicy.antigravity_keepalive, pacing: pacing ?? defaultPolicy.pacing, allowance: allowance ?? defaultPolicy.allowance, statusline_snapshot_dirs: statuslineSnapshotDirs ?? defaultPolicy.statusline_snapshot_dirs, update_check: updateCheck ?? defaultPolicy.update_check, claude_probe: claudeProbe ?? defaultPolicy.claude_probe, canary_stale_after_hours: canaryStaleAfterHours ?? defaultPolicy.canary_stale_after_hours, agy_max_age_minutes: agyMaxAgeMinutes ?? defaultPolicy.agy_max_age_minutes, policy_mtime: null, ...(proxy ? { proxy } : {}) };
 }
 
