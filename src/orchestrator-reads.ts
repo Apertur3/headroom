@@ -71,8 +71,10 @@ function meterUnknownReason(store: HeadroomStore, meterId: string, fallback: str
  * resolves into Policy.reserve itself. */
 export function reserveSuspendedFor(store: HeadroomStore, reserveMeta: Record<string, ReserveEntry>, meterId: string, staleMinutes: number, now: Date): boolean {
   const meta = reserveEntryFor(reserveMeta, meterId);
-  if (meta?.unless !== "banked_reset_available") return false;
+  // "reset_seen": lifts once a weekly or unscheduled reset of this meter was seen after the entry was set.
   const principal = meterId.slice(0, meterId.indexOf(":") >= 0 ? meterId.indexOf(":") : meterId.length);
+  if (meta?.unless === "reset_seen") return meta.set_at !== undefined && store.events(meta.set_at).some((event) => event.kind === "reset_seen" && event.meter_id?.startsWith(`${principal}:`) && (event.metadata?.window_minutes === 10_080 || event.metadata?.unscheduled === true));
+  if (meta?.unless !== "banked_reset_available") return false;
   // isCurrentBankedResetObservation alone only says this row is ELIGIBLE to
   // be treated as a banked-reset reading (a manual entry, or a fresh, unheld
   // vendor one) -- a lapsed manual entry still qualifies there (planFor's own

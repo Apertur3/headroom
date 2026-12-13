@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { fillFor, gateFor, planFor } from "../src/orchestrator-reads.js";
+import { fillFor, gateFor, planFor, reserveSuspendedFor } from "../src/orchestrator-reads.js";
 import { defaultPolicy, parsePolicy, reserveFor } from "../src/policy.js";
 import { clearReserveEntry, parseUntil, setFreezeReservePct, upsertReserveEntry } from "../src/policy-configure.js";
 import { policyLockPath } from "../src/security.js";
@@ -180,6 +180,34 @@ describe("reserve refusal attribution", () => {
       expect(result.reason).toContain("before the 10% reserve");
       expect(result.reason).toContain("freeze_reserve_pct");
       expect(result.reason).toContain("burn the week to 100%");
+    } finally { store.close(); }
+  });
+});
+
+describe("unless: reset_seen suspension (a hold that lifts at the next weekly or unscheduled reset)", () => {
+  const reading = (used: number, fetched_at: string, resets_at: string) => ({ ...weekly("codex-main:main", used), fetched_at, observed_at: fetched_at, resets_at });
+  const entry = (set_at: string) => ({ percent: 100, unless: "reset_seen" as const, set_at });
+  const hold = (set_at: string) => ({ "codex-main:main": entry(set_at), "codex-main:spark": entry(set_at) });
+
+  it("parses unless = reset_seen and accepts it on the CLI", async () => {
+    expect(parsePolicy('[reserve."codex-main:main"]\npercent = 100\nunless = "reset_seen"\n').reserve_meta["codex-main:main"]?.unless).toBe("reset_seen");
+    const home = await tempHome();
+    await withHeadroomHome(home, async () => { await main(["policy", "set", "reserve", "codex-main:main", "100", "--reason", "hold", "--unless", "reset_seen"]); });
+    expect(await readFile(join(home, "policy.toml"), "utf8")).toContain('unless = "reset_seen"');
+  });
+
+  it("holds until an unscheduled reset of any meter of the principal is seen, then lifts; an older reset does not", async () => {
+    const home = await tempHome();
+    const store = await HeadroomStore.open(home);
+    try {
+      const now = new Date("2026-09-03T02:00:00Z");
+      store.insert(reading(88, "2026-09-03T01:00:00Z", "2026-09-08T01:24:26Z"));
+      expect(reserveSuspendedFor(store, hold("2026-09-03T00:30:00Z"), "codex-main:spark", 15, now)).toBe(false);
+      // Five days early, the reset instant rolls onto the next cycle; the second reading confirms it.
+      store.insert(reading(0, "2026-09-03T01:24:26Z", "2026-09-15T01:24:26Z"));
+      store.insert(reading(0, "2026-09-03T01:25:00Z", "2026-09-15T01:24:26Z"));
+      expect(reserveSuspendedFor(store, hold("2026-09-03T00:30:00Z"), "codex-main:spark", 15, now)).toBe(true);
+      expect(reserveSuspendedFor(store, hold("2026-09-03T01:30:00Z"), "codex-main:spark", 15, now)).toBe(false);
     } finally { store.close(); }
   });
 });

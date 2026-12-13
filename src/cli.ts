@@ -780,7 +780,7 @@ async function configuredCreditPrincipal(principal: string): Promise<void> {
 
 const POLICY_USAGE = [
   "Usage: headroom policy show [--json]",
-  '  headroom policy set reserve <meter> <percent> --reason "<text>" [--until <ISO|+7d>] [--unless banked_reset_available] [--json]',
+  '  headroom policy set reserve <meter> <percent> --reason "<text>" [--until <ISO|+7d>] [--unless banked_reset_available|reset_seen] [--json]',
   "  headroom policy clear reserve <meter> [--json]",
   '  headroom policy set freeze_reserve_pct <percent> [--reason "<text>"] [--until <ISO|+7d>] [--json]',
 ].join("\n");
@@ -837,7 +837,7 @@ async function policyShow(argv: string[]): Promise<number> {
       const own = policy.reserve_meta[meter];
       const percent = own?.percent ?? reserveFor(policy.reserve, meter);
       const expired = reserveEntryExpired(own, now);
-      const suspended = own?.unless === "banked_reset_available" && reserveSuspendedFor(store, policy.reserve_meta, meter, policy.staleness_minutes, now);
+      const suspended = own?.unless !== undefined && reserveSuspendedFor(store, policy.reserve_meta, meter, policy.staleness_minutes, now);
       const effective = expired || suspended ? 0 : reserveFor(policy.reserve, meter);
       return { meter, percent, effective_percent: effective, reason: own?.reason ?? null, set_at: own?.set_at ?? null, until: own?.until ?? null, unless: own?.unless ?? null, expired, suspended };
     });
@@ -875,7 +875,7 @@ async function policySetReserve(argv: string[]): Promise<number> {
   const reason = option(argv, "--reason");
   if (!reason) throw new Error('--reason is required (e.g. --reason "stop new Codex builds at 70% used")');
   const unlessRaw = option(argv, "--unless");
-  if (unlessRaw !== undefined && unlessRaw !== "banked_reset_available") throw new Error('--unless must be "banked_reset_available"');
+  if (unlessRaw !== undefined && unlessRaw !== "banked_reset_available" && unlessRaw !== "reset_seen") throw new Error('--unless must be "banked_reset_available" or "reset_seen"');
   const now = new Date();
   const untilRaw = option(argv, "--until");
   const until = untilRaw === undefined ? undefined : parseUntil(untilRaw, now);

@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `unless = "reset_seen"` on a policy reserve (`headroom policy set reserve <meter> 100 --reason "..." --unless reset_seen`) lifts the reserve for good once a weekly or unscheduled reset of that principal is seen after the entry was set: a hold that clears itself at the next reset.
 - A policy reserve of 100 holds a meter completely: `headroom policy set reserve <meter> 100 --reason "..."` (the cap was 90), so `can`, `gate`, `route` and `fill` spend nothing from it until the entry is cleared or expires.
 - On macOS, set `unlock_keychain = true` for a dedicated Antigravity `home` with an empty-password keychain to prevent password dialogs after a restart.
 - Read quota for multiple Antigravity accounts with `agy usage` and a separate `home` per login. Daemon polls also fall back to `agy usage` when the warm reader returns no rows.

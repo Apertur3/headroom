@@ -410,7 +410,10 @@ with both defined uses whichever was written last. An entry whose `until` has pa
 applies, at all, from that exact instant; `unless = "banked_reset_available"` additionally suspends
 it (also to no floor at all) for the duration that its principal's `:credits` meter carries a
 current, still-usable banked reset (a live manual `headroom credits set` entry, or a fresh, unheld
-vendor-confirmed one) -- once that reset lapses or is spent, the reserve resumes enforcing. Neither
+vendor-confirmed one) -- once that reset lapses or is spent, the reserve resumes enforcing.
+`unless = "reset_seen"` instead lifts the reserve for good once a weekly or an unscheduled reset of
+any meter of that principal was seen after the entry's `set_at` (a hold that clears itself at the
+next reset: `headroom policy set reserve codex-main:main 100 --reason "..." --unless reset_seen`). Neither
 condition ever *drops* the entry: `headroom policy show` still reports it, marked expired or
 suspended, so an operator can see why a floor that used to bind no longer does.
 
@@ -429,7 +432,7 @@ freeze_reserve_pct = 10`), with a note when a banked reset is on file ("the rese
 that a banked reset would restore").
 
 `headroom policy set reserve <meter> <percent> --reason "<text>" [--until <ISO|+7d>] [--unless
-banked_reset_available]`, `headroom policy clear reserve <meter>`, and `headroom policy set
+banked_reset_available|reset_seen]`, `headroom policy clear reserve <meter>`, and `headroom policy set
 freeze_reserve_pct <n> [--reason ...] [--until ...]` edit policy.toml safely: an exclusive lock
 (shared with `headroom notify configure`'s own policy.toml edit, so the two can never interleave
 either) serializes concurrent writers, so two invocations can never have one's edit silently erased

@@ -22,7 +22,7 @@ export interface ReserveEntry {
   reason?: string;
   set_at?: string;
   until?: string;
-  unless?: "banked_reset_available";
+  unless?: "banked_reset_available" | "reset_seen";
 }
 
 export interface Policy {
@@ -216,7 +216,7 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
       else if (reasonMatch) current.reason = JSON.parse(`"${reasonMatch[1]}"`);
       else if (setAtMatch) { if (!Number.isFinite(Date.parse(setAtMatch[1]))) throw new Error("Invalid Headroom policy"); current.set_at = new Date(setAtMatch[1]).toISOString(); }
       else if (untilMatch) { if (!Number.isFinite(Date.parse(untilMatch[1]))) throw new Error("Invalid Headroom policy"); current.until = new Date(untilMatch[1]).toISOString(); }
-      else if (unlessMatch) { if (unlessMatch[1] !== "banked_reset_available") throw new Error("Invalid Headroom policy"); current.unless = "banked_reset_available"; }
+      else if (unlessMatch) { if (unlessMatch[1] !== "banked_reset_available" && unlessMatch[1] !== "reset_seen") throw new Error("Invalid Headroom policy"); current.unless = unlessMatch[1]; }
       else throw new Error("Invalid Headroom policy");
       reserveMeta[reserveEntryKey] = current;
       continue;
@@ -519,7 +519,7 @@ export function reserveCeilingSteps(policy: Pick<Policy, "reserve" | "reserve_me
   // Test the configured percent, not the effective one: a suspended reserve
   // stays listed (zeroed and marked) so a caller sees it exists.
   if (basePercent > 0) {
-    steps.push({ key: meterId, percent: meterPercent, usable_to: 100 - meterPercent, reason: meterEntry?.reason, set_at: meterEntry?.set_at, suspended: meterSuspended && meterEntry?.unless === "banked_reset_available" });
+    steps.push({ key: meterId, percent: meterPercent, usable_to: 100 - meterPercent, reason: meterEntry?.reason, set_at: meterEntry?.set_at, suspended: meterSuspended && meterEntry?.unless !== undefined });
   }
   if (policy.freeze_reserve_pct > 0) {
     steps.push({ key: "freeze_reserve_pct", percent: policy.freeze_reserve_pct, usable_to: 100 - policy.freeze_reserve_pct, reason: freezeEntry?.reason, set_at: freezeEntry?.set_at });
