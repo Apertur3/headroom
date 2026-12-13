@@ -871,7 +871,7 @@ async function policySetReserve(argv: string[]): Promise<number> {
   const asJson = argv.includes("--json");
   if (!meter || meter.startsWith("--") || percentRaw === undefined || percentRaw.startsWith("--")) throw new Error(POLICY_USAGE);
   const percent = Number(percentRaw);
-  if (!Number.isFinite(percent) || percent < 0 || percent > 90) throw new Error("percent must be 0 through 90");
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new Error("percent must be 0 through 100");
   const reason = option(argv, "--reason");
   if (!reason) throw new Error('--reason is required (e.g. --reason "stop new Codex builds at 70% used")');
   const unlessRaw = option(argv, "--unless");

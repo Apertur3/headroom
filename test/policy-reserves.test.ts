@@ -92,7 +92,7 @@ describe("parsePolicy: dated/reasoned reserve entries", () => {
 
   it("fails closed on an unparseable or out-of-range dated entry, never silently dropping it", () => {
     expect(() => parsePolicy('[reserve."codex-main:main"]\nreason = "x"\n')).toThrow("Invalid Headroom policy"); // no percent
-    expect(() => parsePolicy('[reserve."codex-main:main"]\npercent = 91\n')).toThrow("Invalid Headroom policy");
+    expect(() => parsePolicy('[reserve."codex-main:main"]\npercent = 101\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve."codex-main:main"]\npercent = 30\nunless = "nope"\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve."codex-main:main"]\npercent = 30\nuntil = "not-a-date"\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve."codex-main:main"]\npercent = 30\nbogus = 1\n')).toThrow("Invalid Headroom policy");
@@ -366,10 +366,19 @@ describe("headroom policy CLI", () => {
     const home = await tempHome();
     await withHeadroomHome(home, async () => {
       await expect(main(["policy", "set", "reserve", "codex-main:main", "30"])).rejects.toThrow(/--reason/);
-      await expect(main(["policy", "set", "reserve", "codex-main:main", "95", "--reason", "x"])).rejects.toThrow(/0 through 90/);
+      await expect(main(["policy", "set", "reserve", "codex-main:main", "101", "--reason", "x"])).rejects.toThrow(/0 through 100/);
       await expect(main(["policy", "set", "reserve", "codex-main:main", "30", "--reason", "x", "--unless", "nope"])).rejects.toThrow(/--unless/);
     });
     await expect(readFile(join(home, "policy.toml"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("accepts a 100 percent reserve as a hold and parses it back", async () => {
+    const home = await tempHome();
+    await withHeadroomHome(home, async () => {
+      await main(["policy", "set", "reserve", "codex-main:main", "100", "--reason", "owner hold"]);
+    });
+    const policy = parsePolicy(await readFile(join(home, "policy.toml"), "utf8"));
+    expect(policy.reserve["codex-main:main"]).toBe(100);
   });
 
   it("policy clear reserve removes the entry, keeps comments/other keys, backs up first, and prints the before/after line", async () => {

@@ -108,7 +108,7 @@ describe("policy [reserve] parsing", () => {
   });
 
   it("rejects an out-of-range or unparseable entry, the policy error the doctor reports", () => {
-    expect(() => parsePolicy('[reserve]\n"claude-main:fable" = 91\n')).toThrow("Invalid Headroom policy");
+    expect(() => parsePolicy('[reserve]\n"claude-main:fable" = 101\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve]\n"claude-main:fable" = -1\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve]\nclaude-main:fable = 10\n')).toThrow("Invalid Headroom policy");
     expect(() => parsePolicy('[reserve]\n"claude-main:fable" = "ten"\n')).toThrow("Invalid Headroom policy");
