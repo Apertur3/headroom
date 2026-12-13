@@ -1,5 +1,6 @@
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { resolveAgyBinary } from "../antigravity-keepalive.js";
 import { antigravityLaneObservations, classifyAntigravityLanes, type AntigravityBucket, type AntigravityPayload } from "../antigravity-lanes.js";
@@ -29,13 +30,26 @@ export function parseAgyUsageOutput(text: string): AntigravityPayload {
   return buckets.length ? { kind: "quota_summary", buckets } : { kind: "error", error: "agy usage output not recognised" };
 }
 
-export async function observeAgyUsage(account: ProviderAccount, run = runAgy): Promise<Observation[]> {
+export async function observeAgyUsage(account: ProviderAccount, run?: AgyRunner, platform = process.platform): Promise<Observation[]> {
+  const env = { ...process.env, HOME: account.home ?? homedir() };
+  if (account.home !== undefined && account.unlock_keychain === true && platform === "darwin") {
+    const keychain = join(account.home, "Library/Keychains/login.keychain-db");
+    try {
+      // The fixed system tool is root-owned. Keep runAgy's ownership check for configured binaries.
+      await (run ?? execAgy)("/usr/bin/security", ["unlock-keychain", "-p", "", keychain], {
+        encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", env,
+      });
+    } catch {
+      const reason = `agy keychain under ${account.name} is locked; see the second-HOME setup in the docs`;
+      return failedAntigravityObservations(account, reason, new Date().toISOString(), SOURCE);
+    }
+  }
   let payload: AntigravityPayload;
   try {
     const binary = resolveAgyBinary(account.agy_path);
-    const { stdout } = await run(binary, ["usage"], {
+    const { stdout } = await (run ?? runAgy)(binary, ["usage"], {
       encoding: "utf8", timeout: 15_000, maxBuffer: 64 * 1024, killSignal: "SIGKILL",
-      env: { ...process.env, HOME: account.home ?? homedir() },
+      env,
     });
     payload = parseAgyUsageOutput(stdout);
   } catch (error) {

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { beforeEach, expect, it, vi } from "vitest";
-import { parseAgyUsageOutput } from "../src/adapters/antigravity-cli.js";
+import { observeAgyUsage, parseAgyUsageOutput } from "../src/adapters/antigravity-cli.js";
 import { antigravityLaneObservations, classifyAntigravityLanes } from "../src/antigravity-lanes.js";
 import { pollAccounts } from "../src/collector.js";
 import { runNativeEngine } from "../src/engine/native/run.js";
@@ -76,4 +77,38 @@ it("keeps the no-daemon default path without trying agy usage", async () => {
   const result = await pollAccounts(undefined, { noDaemon: true, agyUsageRunner });
   expect(agyUsageRunner).not.toHaveBeenCalled();
   expect(result.observations[0].reason).toContain("no daemon");
+});
+
+const guarded = { ...namedAccount, unlock_keychain: true };
+
+it("fails all lanes without starting agy when the keychain refuses", async () => {
+  const run = vi.fn().mockRejectedValue(new Error("/fixture/private raw output"));
+  const rows = await observeAgyUsage(guarded, run, "darwin");
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith("/usr/bin/security",
+    ["unlock-keychain", "-p", "", join(guarded.home, "Library/Keychains/login.keychain-db")],
+    expect.objectContaining({ timeout: 5_000, env: expect.objectContaining({ HOME: guarded.home }) }));
+  expect(rows).toHaveLength(4);
+  for (const row of rows) expect(row).toMatchObject({
+    freshness: "failed", reason: "agy keychain under antigravity-2 is locked; see the second-HOME setup in the docs",
+  });
+});
+
+it("reads the usual quota rows after a successful unlock", async () => {
+  const run = vi.fn().mockResolvedValueOnce({ stdout: "" }).mockResolvedValueOnce({ stdout: available });
+  const rows = await observeAgyUsage(guarded, run, "darwin");
+  expect(run).toHaveBeenNthCalledWith(1, "/usr/bin/security", expect.any(Array), expect.anything());
+  expect(run).toHaveBeenNthCalledWith(2, expect.any(String), ["usage"], expect.anything());
+  expect(rows.map(row => row.quantity?.remaining)).toEqual([76, 86, 100, 100]);
+});
+
+it.each([
+  [namedAccount, "darwin"],
+  [{ ...defaultAccount, unlock_keychain: true }, "darwin"],
+  [guarded, "linux"],
+] as const)("runs only usage without all unlock prerequisites (%#)", async (account, platform) => {
+  const run = vi.fn().mockResolvedValue({ stdout: available });
+  await observeAgyUsage(account, run, platform);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith(expect.any(String), ["usage"], expect.anything());
 });
