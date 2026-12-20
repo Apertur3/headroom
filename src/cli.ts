@@ -1619,7 +1619,7 @@ export async function observe(argv: string[]): Promise<number> {
     cacheReadNotice();
     const store = await HeadroomStore.openReadOnly();
     try {
-      const rawObservations = store.latestPerWindow().filter((item) => !principal || item.principal_id === principal);
+      const rawObservations = store.latestPerWindow().filter((item) => (!principal || item.principal_id === principal) && configuredAccounts.some((account) => account.name === item.principal_id));
       const now = new Date();
       // Freshness/pace are computed against the CURRENT clock here, exactly
       // like every other status path: a stored row served stale here stays
@@ -1669,8 +1669,8 @@ export async function observe(argv: string[]): Promise<number> {
     planDowngraded = unwrapRpc(await requestDaemon("plan_downgrades")) as PlanDowngrade[];
   }
   // Store rows intentionally outlive a configuration change for audit and
-  // history, but current status shows only configured, enabled principals (a renamed or removed account leaves its old rows behind).
-  observations = observations.filter((item) => configuredAccounts.some((account) => account.name === item.principal_id && isAccountEnabled(account)));
+  // history, but current status must not revive a parked principal.
+  observations = observations.filter((item) => !disabledPrincipals.includes(item.principal_id));
   const view = { ...statusViewOptions(argv, process.stdout.isTTY === true, process.env, process.stdout.columns), direct };
   // The grouped view's own footer already says where the numbers came from, so
   // the stderr notice would only repeat it on the one form that carries both.
