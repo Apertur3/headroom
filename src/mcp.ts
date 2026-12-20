@@ -201,7 +201,7 @@ async function statusObservations(store: HeadroomStore, observations: ReturnType
   // this configuration lookup touches neither credentials nor adapters.
   const accounts = await readAccountsOrEmpty();
   const disabled_principals = accounts.filter((account) => !isAccountEnabled(account)).map((account) => account.name);
-  const served = withCreditsLapsed(withStatus(store, observations.filter((item) => !disabled_principals.includes(item.principal_id)), stalenessMinutes, now), now);
+  const served = withCreditsLapsed(withStatus(store, observations.filter((item) => accounts.some((account) => account.name === item.principal_id && isAccountEnabled(account))), stalenessMinutes, now), now);
   return { observations: served, disabled_principals };
 }
 
