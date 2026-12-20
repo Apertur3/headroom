@@ -1619,7 +1619,7 @@ export async function observe(argv: string[]): Promise<number> {
     cacheReadNotice();
     const store = await HeadroomStore.openReadOnly();
     try {
-      const rawObservations = store.latestPerWindow().filter((item) => !principal || item.principal_id === principal);
+      const rawObservations = store.latestPerWindow().filter((item) => (!principal || item.principal_id === principal) && configuredAccounts.some((account) => account.name === item.principal_id));
       const now = new Date();
       // Freshness/pace are computed against the CURRENT clock here, exactly
       // like every other status path: a stored row served stale here stays

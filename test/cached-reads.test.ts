@@ -194,6 +194,39 @@ describe("cached read-only fallback against a genuinely unresponsive daemon", ()
     }
   }, 20_000);
 
+  // A renamed or removed account leaves its old rows in the store for history. The daemon's own status already hides
+  // them; the cached read used to print them as UNKNOWN rows that stayed stale for months.
+  it.skipIf(process.platform === "win32")("`status --json` from the cache lists only configured principals", async () => {
+    const root = await tempRoot("cache-status-configured");
+    await writeFile(join(root, "accounts.toml"), ["[[accounts]]", 'name = "codex-main"', 'vendor = "codex"', 'location = "/nonexistent/.codex"', 'adapter = "native-ts"', ""].join("\n"), { mode: 0o600 });
+    const now = new Date().toISOString();
+    const store = await HeadroomStore.open(root);
+    try {
+      for (const principal of ["codex-main", "old-name"]) {
+        store.insert({
+          principal_id: principal, meter_id: `${principal}:main`, window: { kind: "rolling", minutes: 300, enforcement: "hard" },
+          quantity: { used: 10, limit: 100, remaining: 90, unit: "percent" }, resets_at: new Date(Date.now() + 3_600_000).toISOString(), observed_at: now, fetched_at: now,
+          source: "fixture", truth: "official", freshness: "fresh", confidence: 1, adapter_version: "fixture", upstream_schema_version: "fixture",
+        });
+      }
+    } finally { store.close(); }
+    const fake = await startFakeUnresponsiveDaemon(root, 5_000);
+    const previousHome = process.env.HEADROOM_HOME;
+    process.env.HEADROOM_HOME = root;
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await runCli(["--json"])).toBe(0);
+      const payload = JSON.parse(logSpy.mock.calls.map((call) => String(call[0])).join("\n")) as { served_from: string; observations: Array<{ principal_id: string }> };
+      expect(payload.served_from).toBe("cache");
+      expect(payload.observations.map((item) => item.principal_id)).toEqual(["codex-main"]);
+    } finally {
+      logSpy.mockRestore(); errSpy.mockRestore();
+      if (previousHome === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previousHome;
+      fake.stop();
+    }
+  }, 20_000);
+
   // P2 fix: openReadOnly() never migrates, so a database a
   // pre-0.2.0 daemon last wrote (no heartbeats/timers tables yet) hitting
   // this exact cached path used to throw "no such table" instead of serving
