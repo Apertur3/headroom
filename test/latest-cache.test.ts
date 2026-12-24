@@ -28,6 +28,18 @@ it("sees a new reading at once and hands out copies", async () => {
   } finally { store.close(); }
 });
 
+it("drops an empty stale placeholder once the meter has a newer reading, and keeps it until then", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headroom-placeholder-")); roots.push(root);
+  const store = await HeadroomStore.open(join(root, ".headroom"));
+  try {
+    const old = reading(10, "2026-11-11T10:00:00.000Z");
+    store.insertPoll([{ ...old, window: null, quantity: null, freshness: "stale", reason: "claude_probe is off" }]);
+    expect(store.latestPerWindow().map((row) => row.freshness)).toEqual(["stale"]);
+    store.insertPoll([{ ...old, quantity: null, freshness: "not_enforced", fetched_at: "2026-11-11T10:05:00.000Z" }]);
+    expect(store.latestPerWindow().map((row) => row.freshness)).toEqual(["not_enforced"]);
+  } finally { store.close(); }
+});
+
 it("seeks window candidates, previous readings and burn samples in the poll queries", async () => {
   const root = await mkdtemp(join(tmpdir(), "headroom-plan-")); roots.push(root);
   const store = await HeadroomStore.open(join(root, ".headroom"));
