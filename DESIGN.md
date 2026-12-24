@@ -34,7 +34,7 @@ Each is enforced in code and pinned by a test; see "Design principles" in the RE
 - **Fail closed.** A missing, stale, failed or inconsistent reading is UNKNOWN, and `can` answers NO for it unless `--allow-unknown` is passed (`src/policy.ts`, `test/store-policy.test.ts`).
 - **The JSON contract is additive-only.** Within 1.x fields are added, never renamed or removed, and enumerations only grow. `test/json-contract.test.ts` snapshots every output's field shape ([docs/json-contract.md](docs/json-contract.md), `src/json-contract.ts`).
 - **Local only, no telemetry.** The one network call that is not a vendor read is an opt-out update check (`update_check = false` in `policy.toml`; [SECURITY.md](SECURITY.md)).
-- **Process hygiene.** Headroom signals a process only if its recorded pid, command and start time still match (`src/process-tree.ts`, `src/agy-watchdog.ts`). These checks are not active on Windows.
+- **Process hygiene.** Headroom signals a process only if its recorded pid, command and start time still match (`src/process-tree.ts`, `src/engine/group-run.ts`). These checks are not active on Windows.
 - **Secrets stay in their own stores.** Output and logs are redacted (`src/security.ts`).
 
 ## Where to start reading
