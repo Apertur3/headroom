@@ -2,7 +2,6 @@
 import { GEMINI_RETIRED_REASON } from "./adapters/gemini.js";
 import { readPolicy, readRouting, seedExampleConfig } from "./config.js";
 import { existsSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, basename, delimiter, dirname } from "node:path";
@@ -24,7 +23,7 @@ import { pollAccounts } from "./collector.js";
 import { checkModelAvailability } from "./model-catalog.js";
 import { formatMeters, formatRatePercent, formatReset, label, renderStatus, statusViewOptions, STATUS_VIEW_FLAGS } from "./status-view.js";
 import { daemonRequest, socketPath, socketPathProblem, HeadroomDaemon } from "./daemon.js";
-import { serveMcp } from "./mcp.js";
+import { disabledMeterReason, serveMcp } from "./mcp.js";
 import { NOTIFY_USAGE, notifyCommand } from "./notify.js";
 import { runSetup } from "./setup.js";
 import { LINE_USAGE, lineCommand } from "./agent-line.js";
@@ -49,7 +48,7 @@ import { clean, readBoundedRegularFile, safeError, PROXY_UNSUPPORTED_NOTICE, saf
 import { describeServiceStart, installAndStartService, installService, uninstallService } from "./service.js";
 import { DAEMON_POST_STOP_EXIT_MS, DAEMON_STOP_DEADLINE_MS } from "./daemon-stop.js";
 import { modelTokenShare } from "./session-logs.js";
-import { isEnvelopable, normalizeDaemonTimers, validateDaemonHeartbeats, withContract, JSON_CONTRACT_VERSION, JSON_CONTRACT_DOC_PATH } from "./json-contract.js";
+import { normalizeDaemonTimers, validateDaemonHeartbeats, withContract, JSON_CONTRACT_VERSION, JSON_CONTRACT_DOC_PATH } from "./json-contract.js";
 import { HeadroomStore, safeHeadroomDirectory, type CreditBalance, type PlanDowngrade } from "./store.js";
 import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Heartbeat, type KnownModel, type Lease, type Observation, type HeadroomEvent, type ProviderAccount, type SpendRow, type Timer } from "./types.js";
 import { runUpdate, updateNoticeLine } from "./update.js";
@@ -442,11 +441,6 @@ function boundedNumberOption(value: string | undefined, flag: string, minimum: n
 // runCli's own error handling or folds into its own existing failure shape)
 // rather than silently reporting "nothing disabled" and risking admission of
 // a parked principal's stored capacity.
-async function disabledMeterReason(meter: string): Promise<string | undefined> {
-  const principal = disabledPrincipalForMeter(await readAccountsOrEmpty(), meter);
-  return principal ? disabledPrincipalReason(principal) : undefined;
-}
-
 /** Like disabledMeterReason, but for an action class's resolved list of
  * meters: names which specific meter is disabled (never just meters[0]),
  * since a decision built from this must report the actual deciding meter. */
