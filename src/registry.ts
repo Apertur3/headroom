@@ -1,7 +1,7 @@
 import { constants, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isLocalAccount, usesAgyKeepalive, type Account, type LocalAccount, type ProviderAccount } from "./types.js";
+import { isLocalAccount, type Account, type LocalAccount, type ProviderAccount } from "./types.js";
 import { assertSafeAncestry, expandHome, headroomHome, vendorHome } from "./paths.js";
 import { readBoundedRegularFile, withAccountsLock, writeFileAtomic } from "./security.js";
 import { grokAuthPath } from "./adapters/grok.js";
@@ -108,7 +108,7 @@ export async function writeDiscoveredAccounts(accounts: Account[]): Promise<void
     });
     // Explicit homes, local pools and balance files cannot be rediscovered.
     const manual = new Map(existing.filter((account) => isLocalAccount(account) || account.vendor === "anthropic-api"
-      || (account.vendor === "antigravity" && !usesAgyKeepalive(account))).map((account) => [account.name, account]));
+      || (account.vendor === "antigravity" && account.home !== undefined)).map((account) => [account.name, account]));
     const merged = [...discovered.filter((account) => !manual.has(account.name)), ...manual.values()];
     // Atomic (temp file + rename) on every platform, and 0600 on POSIX (mode
     // bits are meaningless on Windows, which has no equivalent here -- see

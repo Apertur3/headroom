@@ -55,7 +55,7 @@ keep the JSON contract and examples aligned, and check relative documentation li
 |---|---|
 | `src/` | The CLI, daemon, MCP server, store and policy. `src/adapters/` holds one pure adapter per vendor |
 | `src/policy.ts`, `src/pace.ts` | Pace states and the `can`/`gate` decisions. The fail-closed rules live here |
-| `src/canary.ts`, `src/agy-watchdog.ts`, `src/process-tree.ts` | The stale-lane canary and process hygiene |
+| `src/canary.ts`, `src/process-tree.ts` | The stale-lane canary and process hygiene |
 | `engine/` | The optional Swift engine (macOS) |
 | `test/` | One `*.test.ts` per area; `test/fixtures/` and `fixtures/` hold recorded or synthetic vendor payloads; `test/helpers/` holds shared fakes |
 | `docs/` | User docs shipped in the package: quickstart, concepts, MCP, JSON contract, vendors |

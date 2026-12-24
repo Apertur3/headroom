@@ -4,7 +4,7 @@
  * module so service.ts and uninstall.ts can use it without loading the whole daemon.
  *
  * `headroom daemon` (cli.ts) runs HeadroomDaemon.stop() for a shutdown request or a signal. stop()
- * awaits the keepalive stop, the engine-group sweep, the background drain (capped at 5 s), and the
+ * awaits the engine-group sweep, the background drain (capped at 5 s), and the
  * pipe close, which waits for open connections. Its parts are each bounded but their sum is not
  * fixed, so the entry point caps the whole stop: the process exits on its own DAEMON_STOP_DEADLINE_MS
  * after the stop began. When stop() finishes in time, the process exits by itself, or at the latest

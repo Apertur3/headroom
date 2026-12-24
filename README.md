@@ -189,10 +189,10 @@ The longer version, with pace states, leases and reserves, is
 
 | Platform | Status |
 |---|---|
-| macOS | The primary platform: daily use on one machine, plus CI. Antigravity needs macOS 14 or later |
+| macOS | The primary platform: daily use on one machine, plus CI |
 | Linux | CI on Ubuntu; cold install also checked by hand on ARM64 |
 | Windows | **Experimental.** Tests run in CI. On Windows 11, `headroom install-service` registers a "Headroom Daemon" task that starts immediately and serves a per-user named pipe whose name is a hash only. `headroom uninstall --home` asks the running daemon to shut down over that pipe, removes the task and the home, and exits 0. After an in-place upgrade, `headroom install-service` restarts the daemon onto the new version, except a daemon started by 0.2.6 or older, which has no shutdown request and must be stopped by hand once (end node.exe in Task Manager). Verified on Windows 11: MCP registration (`claude mcp add --scope user headroom -- headroom mcp` shows Connected) and a real Claude login read (fresh on the first poll). Not verified on Windows: a slow stop (the 27 second wait is covered by unit tests only) and start at logon and across reboots. Full detail below |
-| Antigravity | Experimental. Depends on a private local endpoint that the vendor can change |
+| Antigravity | Experimental. Depends on the output of `agy usage`, which the vendor can change |
 | Grok | Experimental. Reads the Grok CLI's undocumented chat-proxy endpoint and presents itself as the Grok CLI |
 
 <details>
@@ -204,9 +204,9 @@ The longer version, with pace states, leases and reserves, is
 | CI platforms | macOS, Ubuntu and Windows (`macos-latest`, `ubuntu-latest`, `windows-latest`): lint, tests, build, `npm pack --dry-run`, privacy sweep, `npm audit` |
 | Daily use | one macOS machine; this is the only environment a person uses every day |
 | Install from the packed tarball | scripted cold-install smoke test ([`smoke-cold.sh`](scripts/smoke-cold.sh)) runs in the release workflow; also checked by hand on macOS and on Linux ARM64 |
-| Windows | **experimental.** On Windows 11, `headroom install-service` registers a "Headroom Daemon" task that starts immediately and serves a per-user named pipe whose name is a hash only. `headroom uninstall --home` asks the running daemon to shut down over that pipe, removes the task and the home, and exits 0. After an in-place upgrade, `headroom install-service` restarts the daemon onto the new version, except a daemon started by 0.2.6 or older, which has no shutdown request and must be stopped by hand once (end node.exe in Task Manager). Verified on Windows 11: MCP registration (`claude mcp add --scope user headroom -- headroom mcp` shows Connected) and a real Claude login read (fresh on the first poll). Not verified on Windows: a slow stop (the 27 second wait is covered by unit tests only) and start at logon and across reboots. Earlier, 0.2.4 was installed on Windows 11 and `accounts discover`, `doctor`, `status` / `can` / `gate` / `dashboard` (UNKNOWN, never a fake number) and the HTML report permissions worked. The process watchdog is inactive on Windows. PowerShell's default execution policy blocks the `npm` and `headroom` `.ps1` shims; use `cmd`, or relax the policy |
+| Windows | **experimental.** On Windows 11, `headroom install-service` registers a "Headroom Daemon" task that starts immediately and serves a per-user named pipe whose name is a hash only. `headroom uninstall --home` asks the running daemon to shut down over that pipe, removes the task and the home, and exits 0. After an in-place upgrade, `headroom install-service` restarts the daemon onto the new version, except a daemon started by 0.2.6 or older, which has no shutdown request and must be stopped by hand once (end node.exe in Task Manager). Verified on Windows 11: MCP registration (`claude mcp add --scope user headroom -- headroom mcp` shows Connected) and a real Claude login read (fresh on the first poll). Not verified on Windows: a slow stop (the 27 second wait is covered by unit tests only) and start at logon and across reboots. Earlier, 0.2.4 was installed on Windows 11 and `accounts discover`, `doctor`, `status` / `can` / `gate` / `dashboard` (UNKNOWN, never a fake number) and the HTML report permissions worked. PowerShell's default execution policy blocks the `npm` and `headroom` `.ps1` shims; use `cmd`, or relax the policy |
 | Works with | Claude Code through MCP (registered with `claude mcp add`, covered by [`mcp-registration.test.ts`](test/mcp-registration.test.ts) and [`daemon-mcp.test.ts`](test/daemon-mcp.test.ts)); any agent that can run a shell command, through the CLI and `--json`. Other MCP clients: untested |
-| Antigravity | experimental; macOS 14 or later only, and it depends on a private local endpoint that the vendor can change |
+| Antigravity | experimental; used on macOS, not verified with a real `agy` on Linux or Windows; depends on the output of `agy usage` |
 | Vendor endpoints | private and unversioned. Headroom pins them, records redacted fixtures and prints UNKNOWN when a shape changes, but it cannot promise they keep working |
 
 </details>
@@ -391,12 +391,10 @@ Each of these is a rule the code enforces and a test pins. Past real-world break
 - **Process hygiene: only kill what Headroom provably started.** A process is signalled only if
   recorded evidence (pid, command and start time from when Headroom launched it) still matches
   the live process, re-checked immediately before every signal, so a recycled pid is never hit.
-  An age watchdog reaps Headroom-started `agy` processes that outlive their limit
-  ([`process-tree.ts`](src/process-tree.ts), [`agy-watchdog.ts`](src/agy-watchdog.ts),
-  [`antigravity-keepalive-stop-recycled-pid.test.ts`](test/antigravity-keepalive-stop-recycled-pid.test.ts),
-  [`agy-watchdog.test.ts`](test/agy-watchdog.test.ts)). The test suite itself fails if any
+  ([`process-tree.ts`](src/process-tree.ts), [`group-run.ts`](src/engine/group-run.ts),
+  [`engine-group-run.test.ts`](test/engine-group-run.test.ts)). The test suite itself fails if any
   process it started outlives the run ([`global-leak-gate.ts`](test/global-leak-gate.ts)). The
-  watchdog and the pid and start-time checks are not active on Windows.
+  pid and start-time checks are not active on Windows.
 - **Secrets stay in their own stores.** Headroom's own credentials (notification tokens and the
   optional Moonshot API key) are read at use time from the macOS Keychain (`secret-tool` on
   Linux, Credential Manager on Windows) and never written to disk; vendor tokens are read at call
@@ -423,18 +421,12 @@ Each of these is a rule the code enforces and a test pins. Past real-world break
 </picture>
 
 Headroom reads Claude, Codex, Grok and Kimi through native TypeScript adapters.
-Antigravity is experimental and supported on macOS 14 or later: it requires a logged-in
-`agy` and a running Headroom daemon. The npm and Homebrew packages include a universal
-macOS reader, verified by SHA-256 before use. Gemini CLI is not required or supported for consumer subscriptions;
+Antigravity is experimental: Headroom runs `agy usage` under your own login (or the account's
+`home`), and keeps no `agy` process running. It does not read agy's OAuth or session credential,
+and never reads the Gemini CLI's OAuth file. Gemini CLI is not required or supported for consumer
+subscriptions;
 [Google ended consumer Gemini CLI access on June 18, 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/).
-
-For Antigravity quota, the bundled macOS reader finds the running Antigravity language server
-(the daemon-kept `agy`) in the process list, takes its local port and, where the process has one,
-the local CSRF token from its command line, and asks that server on 127.0.0.1 for its quota
-summary. It does not read agy's OAuth or session credential. The daemon also reads the tail of
-agy's newest log under `~/.gemini/antigravity-cli/log` for login-state markers only. Headroom never reads the Gemini CLI's OAuth file.
-Missing or failed summaries stay UNKNOWN. An idle window with real fractions may carry
-a doubt marker when its reset time looks synthetic. A five-hour window entirely absent
+Missing or failed summaries stay UNKNOWN. A five-hour window entirely absent
 from an otherwise-successful response (a genuinely idle rolling window) prints `n/a`
 instead of UNKNOWN and does not block a budget check. The endpoint contracts and native
 reader build on [CodexBar](https://github.com/steipete/codexbar) (MIT).
@@ -513,7 +505,7 @@ Every request identifies itself as `headroomd/<version>`. The default (`claude_p
 | Claude, `/usage` fallback (default) | Runs your own `claude -p "/usage"` at most every 10 minutes per profile, with or without a fresh statusline snapshot; no model turn, no cost | None handled by Headroom: Claude Code uses its own login | Yes, `usage_report` is in the Agent SDK reference (marked experimental) |
 | Claude, usage probe (opt-in: `claude_probe = true` in `policy.toml`) | `GET api.anthropic.com/api/oauth/usage` | Claude Code's OAuth token, from the macOS Keychain or `.credentials.json` | No. Sends `User-Agent: headroomd/<version>` |
 | Codex | `GET chatgpt.com/backend-api/wham/usage` and `.../wham/rate-limit-reset-credits`; also the Codex CLI's local session logs | ChatGPT token in `~/.codex/auth.json` | No. Sends `User-Agent: headroomd/<version>` |
-| Antigravity quota (experimental) | agy's local language server on 127.0.0.1 | agy's local CSRF token from its process command line, where present; not agy's OAuth or session credential | No (private local endpoint) |
+| Antigravity quota (experimental) | Runs your own `agy usage` each poll | None handled by Headroom: agy uses its own login | No |
 | Grok (experimental) | `GET cli-chat-proxy.grok.com/v1/billing?format=credits` and `/v1/settings` | Bearer token from `~/.grok/auth.json` (written by `grok login`) | No. Sends `User-Agent: headroomd/<version>` |
 | Kimi, Keychain API key (macOS, recommended unattended) | `GET api.kimi.com/coding/v1/usages` | A Kimi Code console API key in a Keychain item you name with `keychain_service`, read per poll and never written to disk. Sends `User-Agent: headroomd/<version>` | No |
 | Kimi, CLI credential | `GET api.kimi.com/coding/v1/usages` | Access token from `~/.kimi-code/credentials/kimi-code*.json` | No. Sends `User-Agent: headroomd/<version>` |
@@ -548,7 +540,7 @@ Releases are published to npm as `headroomd`; [CHANGELOG.md](CHANGELOG.md) lists
 each one. Vendor endpoints are private and
 change without notice: Headroom pins them, records fixtures, backs off on 401, 403 and 429, and
 prints UNKNOWN instead of a stale number. What is and is not verified is in
-[Platform support and known limitations](#platform-support-and-known-limitations). Antigravity requires macOS and a daemon-kept `agy`; see
+[Platform support and known limitations](#platform-support-and-known-limitations). Antigravity requires a logged-in `agy`; see
 [vendor setup](docs/vendors.md#antigravity).
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled

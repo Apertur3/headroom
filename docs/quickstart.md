@@ -80,7 +80,7 @@ headroom doctor
 ```
 
 A read-only diagnostic: principals configured, credential files or Keychain items present, the
-sensing engine's hash, the daemon socket, the Antigravity `agy` keepalive, and
+sensing engine's hash, the daemon socket, orphaned `agy` processes, and
 `policy.toml`/`routing.toml`. Nothing it checks reads a token's contents. FAIL is reserved for
 things that actually block reading a configured principal (an unresponsive daemon socket, an
 invalid `accounts.toml`); a daemon that was simply never installed, or optional pieces like the
@@ -290,19 +290,6 @@ If a meter shows UNKNOWN, that's Headroom refusing to guess, not a bug. The grou
 in plain words and what to do about it, once per principal when every meter shares the reason.
 See [concepts.md](concepts.md) for what freshness and UNKNOWN mean.
 
-Antigravity is the one vendor this direct read can't fully serve: without the daemon's warm `agy`
-session, a one-shot read reports why instead of guessing:
-
-```
-antigravity  antigravity  failed <1m
-  gemini   5h         -                    UNKNOWN
-           wk         -                    UNKNOWN
-  UNKNOWN: the daemon is not running, and Antigravity needs the daemon-kept agy. Run: headroom
-  install-service
-```
-
-That resolves itself once you install the daemon in the next step.
-
 ### Live dashboard
 
 Run `headroom dashboard` (or `headroom top`) for an automatically updating terminal view.
@@ -381,9 +368,7 @@ systemctl --user enable --now headroom.service
 ```
 
 Once it's running, `headroom` and `headroom doctor` talk to the daemon over a local socket
-(`~/.headroom/headroom.sock`, mode 0600) instead of polling directly, and, by default, the daemon
-keeps the Antigravity `agy` session warm between reads. See [vendors.md](vendors.md) for what that
-buys you and where it still falls short. Everything the daemon logs through its own writer goes to
+(`~/.headroom/headroom.sock`, mode 0600) instead of polling directly. Everything the daemon logs through its own writer goes to
 `~/.headroom/logs/daemon.log` (mode 0600, read with `headroom logs --tail`) and rotates itself at 5
 MiB into `daemon.log.1`..`.4`; the service definition above also points the OS's raw stdout/stderr
 at that same file, and Headroom does not rotate that half of the pipe, so lean on the platform's own

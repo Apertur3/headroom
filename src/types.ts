@@ -35,7 +35,7 @@ export interface ProviderAccount {
   location: string;
   /** `native-ts` is credential-local TypeScript; `engine` is the optional Swift engine. */
   adapter: "codexbar" | "native" | "native-ts" | "engine" | "pending";
-  /** Optional explicit agy executable for the daemon-owned warm local probe. */
+  /** Optional explicit agy executable for this principal. */
   agy_path?: string;
   home?: string;
   unlock_keychain?: boolean;
@@ -109,7 +109,7 @@ export interface Observation {
     /** Local-pool facts. They deliberately contain no credentials or prompts. */
     state?: "UP" | "BUSY" | "DOWN";
     model_ids?: string[];
-    /** Antigravity local status models; learned only from complete quota reads. */
+    /** Antigravity status models on rows stored by earlier versions; no longer written. */
     model_catalog?: { id: string; name: string }[];
     running?: number;
     waiting?: number;
@@ -388,8 +388,4 @@ export interface Timer {
   cleared_at: string | null;
   attempts: number;
   failed_at: string | null;
-}
-
-export function usesAgyKeepalive(account: Account): account is ProviderAccount & { vendor: "antigravity"; home?: undefined } {
-  return !isLocalAccount(account) && account.vendor === "antigravity" && account.home === undefined;
 }

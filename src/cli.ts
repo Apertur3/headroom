@@ -249,7 +249,7 @@ async function models(argv: string[]): Promise<number> {
  * read; with neither flag this prints a human table instead. */
 export function printModelsOutput(items: KnownModel[], json: boolean, agent: boolean): void {
   if (json) { console.log(JSON.stringify(items)); return; }
-  if (!items.length) { console.log(agent ? "no known models" : "No known models yet. A list appears after the first poll of a codex, claude or antigravity principal."); return; }
+  if (!items.length) { console.log(agent ? "no known models" : "No known models yet. A list appears after the first poll of a codex or claude principal."); return; }
   for (const item of items) {
     const status = item.retired_at ? `retired ${formatReset(item.retired_at)}` : `first seen ${formatReset(item.first_seen_at)}`;
     if (agent) { console.log(`${item.principal_id} ${item.model_id} ${status}`); continue; }
@@ -1641,7 +1641,7 @@ export async function observe(argv: string[]): Promise<number> {
     const store = await HeadroomStore.open();
     try {
       await syncClaudeProbeState(store);
-      const polled = await pollAccounts(principal, { claudeGrant: claudeGrantGate(store), noDaemon: true });
+      const polled = await pollAccounts(principal, { claudeGrant: claudeGrantGate(store) });
       failures = polled.failures;
       store.insertPoll(polled.observations);
       for (const [principalId, outcome] of Object.entries(polled.claudeProbeOutcomes ?? {})) store.audit("cli", "claude_probe", principalId, outcome);

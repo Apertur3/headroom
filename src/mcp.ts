@@ -239,7 +239,7 @@ export async function directStatus(dependencies: DirectStatusDependencies = {}):
     // spawn the Claude probe on every call regardless of a keychain_grants
     // marker, popping a fresh dialog instead of respecting it.
     await syncClaudeProbeState(store);
-    const polled = await (dependencies.poll ?? pollAccounts)(undefined, { claudeGrant: claudeGrantGate(store), noDaemon: true });
+    const polled = await (dependencies.poll ?? pollAccounts)(undefined, { claudeGrant: claudeGrantGate(store) });
     // Polling is asynchronous. Everything sent to the caller must use the
     // response clock, not the clock captured before a slow vendor call.
     const responseAt = dependencies.now?.() ?? new Date();

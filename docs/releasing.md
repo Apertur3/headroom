@@ -80,7 +80,7 @@ keychain; the next build creates one fresh. Check a build with
 arm64 and x86_64 slices and targets macOS 14. Release builds strip debug information before
 ad-hoc signing; source paths must not appear in the shipped binary. No signing key is exported.
 The tarball build must fail if the native build or integrity checks fail, rather than publishing
-an installation that can start agy but cannot read it. Linux and Windows do not execute this
+a package with a missing or damaged reader. Linux and Windows do not execute this
 Mach-O binary. Native Linux support is not claimed by this release.
 
 `release:check` verifies the packaged reader, not just the checkout's development binary.

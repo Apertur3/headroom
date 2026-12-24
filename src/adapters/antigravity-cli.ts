@@ -1,8 +1,8 @@
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { resolveAgyBinary } from "../antigravity-keepalive.js";
 import { antigravityLaneObservations, classifyAntigravityLanes, type AntigravityBucket, type AntigravityPayload } from "../antigravity-lanes.js";
 import { executablePath } from "../paths.js";
 import type { Observation, ProviderAccount } from "../types.js";
@@ -12,6 +12,19 @@ const SOURCE = "native:agy-usage";
 type AgyRunner = (file: string, args: string[], options: ExecFileOptionsWithStringEncoding) => Promise<{ stdout: string }>;
 const execAgy = promisify(execFile);
 const runAgy: AgyRunner = async (file, args, options) => execAgy(file === "agy" ? file : await executablePath(file), args, options);
+
+/** Service managers commonly omit the interactive shell PATH. Registry wins,
+ * then well-known local installs, then the inherited PATH fallback. */
+export function resolveAgyBinary(registryPath?: string, home = homedir(), path = process.env.PATH, platform = process.platform): string {
+  if (registryPath?.trim()) return registryPath;
+  const local = join(home, ".local", "bin", platform === "win32" ? "agy.exe" : "agy");
+  const homebrew = platform === "win32" ? undefined : "/opt/homebrew/bin/agy";
+  const separator = platform === "win32" ? ";" : ":";
+  const name = platform === "win32" ? "agy.exe" : "agy";
+  const onPath = (path ?? "").split(separator).filter(Boolean).map((directory) => join(directory, name)).find((candidate) => existsSync(candidate));
+  const candidates = [local, ...(homebrew ? [homebrew] : []), ...(onPath ? [onPath] : [])];
+  return candidates.find((candidate) => existsSync(candidate)) ?? "agy";
+}
 
 export function parseAgyUsageOutput(text: string): AntigravityPayload {
   const buckets: AntigravityBucket[] = [];

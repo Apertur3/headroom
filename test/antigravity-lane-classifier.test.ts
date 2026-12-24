@@ -1,10 +1,8 @@
 /**
  * One fixture per row of the Antigravity root-cause history (2026-09-29).
  * Each recorded or synthetic `observe --record` answer runs through the shared
- * lane classifier and through the path that really receives it (the daemon's
- * local read via pollAccounts, and/or the remote adapter), and asserts every
- * lane's state, that no "placeholder" appears anywhere, and that one bad lane
- * leaves the other lanes fresh.
+ * lane classifier, and asserts every lane's state, that no "placeholder"
+ * appears anywhere, and that one bad lane leaves the other lanes fresh.
  *
  * History rows without a payload of their own (09-12 packaging, 09-23 orphan
  * agy, 09-27 leaked PTYs) are process and packaging faults, not lane states.
@@ -12,19 +10,15 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { antigravityLaneObservations, antigravityPayloadFromEngineRows, classifyAntigravityLanes, type AntigravityLaneState } from "../src/antigravity-lanes.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { antigravityLaneObservations, classifyAntigravityLanes, type AntigravityLaneState } from "../src/antigravity-lanes.js";
 import { findStaleLanes } from "../src/canary.js";
-import { pollAccounts } from "../src/collector.js";
-import { nativeEnginePath, runNativeEngine } from "../src/engine/native/run.js";
 import { gateFor } from "../src/orchestrator-reads.js";
 import { canConsume, defaultPolicy, freshnessGate, isAcceptedLaneReading, paceDecision } from "../src/policy.js";
 import { formatMeters } from "../src/status-view.js";
 import { HeadroomStore } from "../src/store.js";
 import type { Account, Observation, ProviderAccount } from "../src/types.js";
-import { ENGINE_ERROR_TEXT, engineRowsFromRecord, loadRecord, type RecordPrincipal } from "./helpers/antigravity-fixtures.js";
-
-vi.mock("../src/engine/native/run.js", () => ({ NATIVE_ENGINE_TIMEOUT_MS: 90_000, nativeEnginePath: vi.fn(), runNativeEngine: vi.fn() }));
+import { ENGINE_ERROR_TEXT, loadRecord, payloadFromRecord, type RecordPrincipal } from "./helpers/antigravity-fixtures.js";
 
 const PRINCIPAL = "agy";
 const ACCOUNT: ProviderAccount = { name: PRINCIPAL, vendor: "antigravity", location: "agy", adapter: "native-ts" };
@@ -33,10 +27,7 @@ type LaneKey = "gemini 5h" | "gemini weekly" | "claude-gpt 5h" | "claude-gpt wee
 type Expected = Record<LaneKey, AntigravityLaneState>;
 
 const temporary: string[] = [];
-const previousHome = process.env.HEADROOM_HOME;
 afterEach(async () => {
-  if (previousHome === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previousHome;
-  vi.restoreAllMocks();
   await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
@@ -69,48 +60,26 @@ function expectLaneRows(rows: Observation[], expected: Expected): void {
   expect(JSON.stringify(rows)).not.toMatch(/placeholder/i);
 }
 
-async function localPoll(record: RecordPrincipal, loginState: "logged_in" | "not_logged_in" = "logged_in") {
-  const root = await mkdtemp(join(tmpdir(), "headroom-agy-lanes-"));
-  temporary.push(root);
-  await writeFile(join(root, "accounts.toml"), `[[accounts]]\nname = "${PRINCIPAL}"\nvendor = "antigravity"\nlocation = "agy"\nadapter = "native-ts"\n`, { mode: 0o600 });
-  process.env.HEADROOM_HOME = root;
-  vi.mocked(nativeEnginePath).mockResolvedValue("/fake/engine");
-  vi.mocked(runNativeEngine).mockReset().mockImplementation(async () => engineRowsFromRecord(record, PRINCIPAL, NOW));
-  const result = await pollAccounts(undefined, { nativeEngineAvailable: true, daemonOwnsAntigravity: true, antigravityLoginState: loginState });
-  const rows = result.observations.filter((row) => row.principal_id === PRINCIPAL);
-  const read = result.antigravityLocal?.[PRINCIPAL];
-  expect(JSON.stringify(read)).not.toMatch(/placeholder/i);
-  return { rows, read };
+function read(record: RecordPrincipal): { rows: Observation[]; states: Expected } {
+  const classification = classifyAntigravityLanes(payloadFromRecord(record));
+  return { rows: antigravityLaneObservations(classification, PRINCIPAL, { now: NOW, source: "test" }), states: statesOf(classification) };
 }
 
 describe("09-29 weekly exhausted (recorded live fixture)", () => {
   const expected: Expected = { "gemini 5h": "blocked_by_weekly", "gemini weekly": "fresh", "claude-gpt 5h": "fresh", "claude-gpt weekly": "fresh" };
 
-  it("classifies the disabled gemini 5h bucket as blocked by the weekly, the read as complete, and the other lanes fresh", async () => {
-    const record = await principalFrom("2026-09-29-weekly-exhausted.json");
-    const classification = classifyAntigravityLanes(antigravityPayloadFromEngineRows(engineRowsFromRecord(record, PRINCIPAL, NOW), PRINCIPAL).payload);
-    expect(statesOf(classification)).toEqual(expected);
-    expect(classification.complete).toBe(true);
-    expect(classification.payloadKind).toBe("quota_summary");
-    const blocked = classification.lanes.find((lane) => lane.state === "blocked_by_weekly");
-    expect(blocked).toMatchObject({ reason: "blocked: weekly exhausted until 2026-09-30T20:21:49Z", blockedUntil: "2026-09-30T20:21:49Z", remaining: null });
-  });
-
-  it("local path: one fresh read, no retry, no placeholder, no invented number", async () => {
-    const record = await principalFrom("2026-09-29-weekly-exhausted.json");
-    const { rows, read } = await localPoll(record);
-    expect(runNativeEngine).toHaveBeenCalledTimes(1);
+  it("classifies the disabled gemini 5h bucket as blocked by the weekly, the other lanes fresh, with no invented number", async () => {
+    const { rows, states } = read(await principalFrom("2026-09-29-weekly-exhausted.json"));
+    expect(states).toEqual(expected);
     expect(rows).toHaveLength(4);
     expectLaneRows(rows, expected);
     expect(laneRow(rows, "gemini 5h")).toMatchObject({ reason: "blocked: weekly exhausted until 2026-09-30T20:21:49Z", resets_at: null, metadata: { blocked_until: "2026-09-30T20:21:49Z" } });
     expect(laneRow(rows, "gemini weekly")?.quantity).toMatchObject({ used: 100, remaining: 0 });
-    expect(rows.some((row) => "lane" in row)).toBe(false);
-    expect(read).toMatchObject({ outcome: "fresh", payload_kind: "quota_summary", lanes: expected });
   });
 
   it("status names the block instead of a generic UNKNOWN, the canary accepts it, and gates fail closed for that lane only", async () => {
     const record = await principalFrom("2026-09-29-weekly-exhausted.json");
-    const { rows } = await localPoll(record);
+    const { rows } = read(record);
     const root = await mkdtemp(join(tmpdir(), "headroom-agy-blocked-"));
     temporary.push(root);
     const store = await HeadroomStore.open(join(root, ".headroom"));
@@ -145,66 +114,35 @@ describe("09-29 weekly exhausted (recorded live fixture)", () => {
   });
 });
 
-describe("09-03 availability-only reply before login (synthetic)", () => {
-  const expected: Expected = { "gemini 5h": "unavailable", "gemini weekly": "unavailable", "claude-gpt 5h": "unavailable", "claude-gpt weekly": "unavailable" };
-
-  it("local path: every lane unavailable, never 0% or 100%, and the fake per-model percent is dropped", async () => {
-    const record = await principalFrom("2026-09-03-availability-only.synthetic.json");
-    const classification = classifyAntigravityLanes(antigravityPayloadFromEngineRows(engineRowsFromRecord(record, PRINCIPAL, NOW), PRINCIPAL).payload);
-    expect(statesOf(classification)).toEqual(expected);
-    expect(classification.payloadKind).toBe("availability_only");
-    const { rows, read } = await localPoll(record);
-    expect(rows).toHaveLength(4);
-    expectLaneRows(rows, expected);
-    expect(rows.every((row) => row.quantity === null)).toBe(true);
-    expect(read).toMatchObject({ outcome: "failed", payload_kind: "availability_only" });
-  });
-});
-
 describe("09-22 idle 5h bucket missing, issue #55 (synthetic)", () => {
   const expected: Expected = { "gemini 5h": "missing", "gemini weekly": "fresh", "claude-gpt 5h": "fresh", "claude-gpt weekly": "fresh" };
 
-  it("local path: the same answer reads the same way; the read is partial, not failed", async () => {
-    const record = await principalFrom("2026-09-22-idle-5h-missing.synthetic.json");
-    const { rows, read } = await localPoll(record);
+  it("reads the idle lane as not enforced and keeps the others fresh", async () => {
+    const { rows, states } = read(await principalFrom("2026-09-22-idle-5h-missing.synthetic.json"));
+    expect(states).toEqual(expected);
     expectLaneRows(rows, expected);
-    expect(read).toMatchObject({ outcome: "partial", payload_kind: "quota_summary", lanes: expected });
   });
 });
 
-describe("09-23 to 09-28 weekly lane still loading (synthetic)", () => {
-  const expected: Expected = { "gemini 5h": "fresh", "gemini weekly": "loading", "claude-gpt 5h": "fresh", "claude-gpt weekly": "loading" };
+describe("09-23 to 09-28 weekly lanes not in the answer (synthetic)", () => {
+  const expected: Expected = { "gemini 5h": "fresh", "gemini weekly": "missing", "claude-gpt 5h": "fresh", "claude-gpt weekly": "missing" };
 
-  it("local path: the weekly lanes are loading, the 5h lanes stay fresh, and the read is partial", async () => {
-    const record = await principalFrom("2026-09-23-weekly-loading.synthetic.json");
-    const classification = classifyAntigravityLanes(antigravityPayloadFromEngineRows(engineRowsFromRecord(record, PRINCIPAL, NOW), PRINCIPAL).payload);
-    expect(statesOf(classification)).toEqual(expected);
-    const { rows, read } = await localPoll(record);
-    expect(runNativeEngine).toHaveBeenCalledTimes(2); // one retry for an incomplete read
+  it("fails the weekly lanes and keeps the 5h lanes fresh", async () => {
+    const { rows, states } = read(await principalFrom("2026-09-23-weekly-loading.synthetic.json"));
+    expect(states).toEqual(expected);
     expectLaneRows(rows, expected);
-    expect(laneRow(rows, "gemini weekly")?.reason).toBe("quota summary not ready: weekly lane still loading");
-    expect(read).toMatchObject({ outcome: "partial", payload_kind: "quota_summary", lanes: expected });
+    expect(laneRow(rows, "gemini weekly")?.reason).toBe("vendor returned no quota bucket for this window");
   });
 });
 
-describe("09-23 to 09-28 whole-meter engine error (synthetic)", () => {
+describe("09-23 to 09-28 whole-meter error (synthetic)", () => {
   const expected: Expected = { "gemini 5h": "error", "gemini weekly": "error", "claude-gpt 5h": "error", "claude-gpt weekly": "error" };
 
-  it("keeps the engine's own error text on every lane instead of 'agy logged in; quota summary not ready'", async () => {
-    const record = await principalFrom("2026-09-25-whole-meter-error.synthetic.json");
-    const classification = classifyAntigravityLanes(antigravityPayloadFromEngineRows(engineRowsFromRecord(record, PRINCIPAL, NOW), PRINCIPAL).payload);
-    expect(statesOf(classification)).toEqual(expected);
-    const { rows, read } = await localPoll(record, "logged_in");
+  it("keeps the source's own error text on every lane", async () => {
+    const { rows, states } = read(await principalFrom("2026-09-25-whole-meter-error.synthetic.json"));
+    expect(states).toEqual(expected);
     expectLaneRows(rows, expected);
     expect(rows.every((row) => row.reason === ENGINE_ERROR_TEXT.timed_out)).toBe(true);
-    expect(JSON.stringify(rows)).not.toContain("quota summary not ready");
-    expect(read).toMatchObject({ outcome: "failed", payload_kind: "error" });
-  });
-
-  it("a known logged-out agy adds the fix to the real error text, never replacing it", async () => {
-    const record = await principalFrom("2026-09-25-whole-meter-error.synthetic.json");
-    const { rows } = await localPoll(record, "not_logged_in");
-    expect(rows.every((row) => row.reason === `${ENGINE_ERROR_TEXT.timed_out}; agy not logged in (run: agy)`)).toBe(true);
   });
 });
 
@@ -260,7 +198,7 @@ describe("weekly resets while the 5h bucket keeps failing (review finding)", () 
 
   it("shows the newer ordinary failure, not the older blocked row, and keeps the gate unknown", async () => {
     const record = await principalFrom("2026-09-29-weekly-exhausted.json");
-    const { rows: blocked } = await localPoll(record);
+    const { rows: blocked } = read(record);
     const at = new Date(Date.parse(NOW) + HOUR).toISOString();
     // Weekly is back to fresh capacity; the 5h bucket still has no usage.
     const bucket = (name: "gemini" | "claude-gpt", minutes: 300 | 10_080, usage: boolean) => ({
