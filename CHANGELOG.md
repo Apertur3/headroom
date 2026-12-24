@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The Antigravity keepalive. agy 1.6 serves its local API over plain HTTP only, so it no longer worked. Every Antigravity account is now read with `agy usage`, by the daemon and by direct CLI and MCP reads, and Headroom keeps no `agy` running. `antigravity_keepalive` and `agy_max_age_minutes` in `policy.toml` still load and do nothing; `headroom doctor` says to remove them. Antigravity's model list is no longer learned (no new `model_available` alerts for it), and the daemon's `health` reply no longer has a `keepalive` object. If an older daemon left an orphaned `agy` behind, `headroom doctor` lists it with the command to end it.
+
 ### Added
 
 - `unless = "reset_seen"` on a policy reserve (`headroom policy set reserve <meter> 100 --reason "..." --unless reset_seen`) lifts the reserve for good once a weekly or unscheduled reset of that principal is seen after the entry was set: a hold that clears itself at the next reset.

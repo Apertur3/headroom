@@ -5,35 +5,16 @@
 A principal is one credential location Headroom polls: a Claude Code config directory, a Codex
 `CODEX_HOME`, the Google login behind Antigravity's `agy`, or a local inference base URL. Two
 Claude Code profiles on the same machine are two principals, each with its own stable id.
-Antigravity's local and remote paths are two ways of reading the same principal, not two
-principals.
-
 Example: `claude-2` is the principal for `~/.claude2`, named that way by
 `headroom accounts discover` because it isn't the default `~/.claude`.
 
 A principal can stay configured but be parked with `enabled = false` in its
 `[[accounts]]` block. A disabled principal is not polled (no credential,
-Keychain, statusline, keepalive, or local-pool read), is shown once as
+Keychain, statusline, `agy usage`, or local-pool read), is shown once as
 `disabled` in status, and its old observations stay only as stored history.
 Use this for an optional profile that is deliberately logged out; restore it
 with `headroom accounts enable <name>`. Decisions fail closed while it is
 parked and routing reports it as skipped.
-
-## Antigravity keepalive
-
-On POSIX, an enabled Antigravity principal can keep its local `agy` CLI warm
-inside a `script` PTY. Each keepalive launch creates a private `0700`
-directory at `<state-dir>/keepalive/<launch-id>/` before starting the PTY. Its
-`state.json` and `agy.pid` evidence live only in that directory, so a later
-launch cannot replace, delete, or signal through an earlier launch's files.
-
-At daemon startup, Headroom sweeps stale launch directories before starting a
-new keepalive. It reaps only evidence it can identify from a matching process
-signature or fresh process-group evidence; unreadable, malformed, or still-live
-evidence remains in place and blocks a replacement. The old shared state and
-pid files are read only as a one-time migration input and are removed only
-after their recorded processes are confirmed gone. New launches never write
-those shared paths.
 
 ## Meter
 

@@ -11,9 +11,7 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 describe("policy defaults", () => {
-  it("keepalive and the Claude probe: keepalive is opt-in, the probe is on, and a retired catalog key still loads", () => {
-    expect(parsePolicy("").antigravity_keepalive).toBe(false);
-    expect(parsePolicy("antigravity_keepalive = true\n").antigravity_keepalive).toBe(true);
+  it("the Claude probe is opt-in, and a retired catalog key still loads", () => {
     expect(parsePolicy("").claude_probe).toBe(false);
     expect(parsePolicy("claude_probe = true\n").claude_probe).toBe(true);
     expect(parsePolicy("antigravity_model_catalog = true\n")).toEqual(parsePolicy(""));

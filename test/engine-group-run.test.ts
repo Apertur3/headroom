@@ -7,10 +7,9 @@ import * as nodeModule from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as groupRun from "../src/engine/group-run.js";
 import { runNativeEngine } from "../src/engine/native/run.js";
-import { isProcessGroupAlive } from "../src/process-tree.js";
 import type { ProviderAccount } from "../src/types.js";
 import { processesMentioning, writeCountingEngine, writeGrandchildEngine } from "./helpers/fake-engine.js";
-import { track, useProcessReaper, writeMortalShim } from "./helpers/mortal-process.js";
+import { isProcessGroupAlive, track, useProcessReaper, writeMortalShim } from "./helpers/mortal-process.js";
 
 const { killEngineGroupsNow, liveEngineGroupCount, liveEngineGroupPids, runInGroup, terminateEngineGroups } = groupRun;
 /** Test seam added with the pid-reuse fix; absent before it. */

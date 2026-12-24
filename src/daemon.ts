@@ -6,13 +6,9 @@ import { basename, join } from "node:path";
 import { readPolicy, readRouting } from "./config.js";
 import { readDashboardStore } from "./dashboard-data.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
-import { pollAccounts, withBackoffReasons, PROTECTED_STATUS_PATTERN, type AntigravityLocalRead, type PollOptions, type PollResult } from "./collector.js";
-import { AgyKeepaliveSupervisor, resolveAgyBinary, sweepPreviousKeepalive } from "./antigravity-keepalive.js";
-import { externalAntigravityServerPids } from "./antigravity-discovery.js";
-import { recordedLaunchPids, runAgyWatchdog } from "./agy-watchdog.js";
-import { allowEngineStarts, liveEngineGroupPids, refuseEngineStarts, setEngineSignalCleanup, terminateEngineGroups } from "./engine/group-run.js";
+import { pollAccounts, withBackoffReasons, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
+import { allowEngineStarts, refuseEngineStarts, setEngineSignalCleanup, terminateEngineGroups } from "./engine/group-run.js";
 import { appendDaemonLog } from "./logs.js";
-import { isProcessGroupAlive } from "./process-tree.js";
 import { canonicalizeHomeForPipe, executablePath, headroomHome, joinForPlatform } from "./paths.js";
 import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision, type Policy } from "./policy.js";
 import { parseCreditExpiry, withCreditsLapsed } from "./credits.js";
@@ -24,7 +20,7 @@ import { deliverNotifications, readNotifyConfig } from "./notify.js";
 import { checkModelAvailability } from "./model-catalog.js";
 import { fireDueTimers, DELIVERY_TIMEOUT_MS } from "./heartbeat.js";
 import { accountsPath, readAccounts } from "./registry.js";
-import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, usesAgyKeepalive, type Account, type Observation, type ProviderAccount } from "./types.js";
+import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Observation, type ProviderAccount } from "./types.js";
 import { safeHeadroomDirectory, HeadroomStore } from "./store.js";
 import { PROXY_UNSUPPORTED_NOTICE, applyProxyPolicy, safeError } from "./security.js";
 import { headroomVersion } from "./version.js";
@@ -273,44 +269,6 @@ export class HeadroomDaemon {
   private schedulingStarted = false;
   private stopping = false;
   private sessionToken: string | undefined;
-  private keepalive: AgyKeepaliveSupervisor | undefined;
-  /** Pids sweepStaleKeepalive() found alive but could not prove were a
-   * previous run's (see sweepPreviousKeepalive's `unverified`). Re-checked
-   * (ps-free, by process-group signal) before every keepalive launch attempt
-   * so a possibly-live orphan is never doubled up on; cleared once none of
-   * them are alive any more. */
-  private keepaliveUnverifiedPids: number[] = [];
-  /** Reflects only the MOST RECENT sweepStaleKeepalive() call: true right
-   * after one completes without throwing, reset false the instant one
-   * throws. maybeStartKeepalive() re-sweeps immediately before every single
-   * launch attempt (not just once per daemon process -- see its own
-   * comment) and must never launch a fresh keepalive on the strength of an
-   * empty keepaliveUnverifiedPids that only looks empty because THAT sweep
-   * never actually ran to completion -- that reads identically to "nothing
-   * to worry about" while actually meaning "we never checked". */
-  private keepaliveSwept = false;
-  /** Set whenever a keepalive is stopped OUTSIDE of the daemon's own stop()
-   * (currently: currentAccounts() dropping it once no enabled Antigravity
-   * account is left) without waiting for that stop() to finish. Firing
-   * `stop()` and moving on -- the previous behavior -- let a quick
-   * disable-then-re-enable start a brand new AgyKeepaliveSupervisor on the
-   * SAME home/state-file paths while the old one's stop() was still reading
-   * or writing them: the old stop() could then kill the NEW agy or delete
-   * its state. maybeStartKeepalive() awaits this before ever constructing a
-   * new supervisor, so the two can never be in flight at once. */
-  private keepaliveStopPending: Promise<void> | undefined;
-  /** Serializes a complete keepalive reconciliation. Without this, two poll
-   * completions can both sweep: the slower one may find and kill the state a
-   * faster one has just launched. Waiters re-evaluate after this settles. */
-  private keepaliveReconcilePending: Promise<void> | undefined;
-  /** True while the last discovery found an Antigravity server Headroom did
-   * not start (the IDE's language server, the user's own agy). It stops our
-   * keepalive from starting, and it is exactly as good a source for the
-   * local probe, so poll() still lets the collector read it. */
-  private externalServerNoted = false;
-  /** Single-flight guard for the agy age watchdog pass. */
-  private agyWatchdogRunning = false;
-  private readonly antigravityLocal = new Map<string, AntigravityLocalRead>();
   private connectionCount = 0;
   /** Guards against a second timer-firing pass starting while a slow one
    * (an inbox write that outlasts the 15s poll throttle below) is still
@@ -363,8 +321,7 @@ export class HeadroomDaemon {
    * never stops itself from inside the request handler, so the reply is always written first. */
   readonly shutdownRequested: Promise<void> = new Promise<void>((resolve) => { this.resolveShutdownRequest = resolve; });
 
-  private constructor(private readonly rawStore: HeadroomStore, private readonly path: string, private readonly poller: Poller, private readonly home: string, keepalive: AgyKeepaliveSupervisor | undefined, private readonly connectionLimits: ConnectionLimits, private readonly deliveryTimeoutMs: number = DELIVERY_TIMEOUT_MS) {
-    this.keepalive = keepalive;
+  private constructor(private readonly rawStore: HeadroomStore, private readonly path: string, private readonly poller: Poller, private readonly home: string, private readonly connectionLimits: ConnectionLimits, private readonly deliveryTimeoutMs: number = DELIVERY_TIMEOUT_MS) {
     const guarded = (assertUsable: () => void): HeadroomStore => new Proxy(rawStore, {
       get: (target, property) => {
         const value = Reflect.get(target, property, target);
@@ -398,12 +355,12 @@ export class HeadroomDaemon {
     return this.drainingStore;
   }
 
-  static async create(options: { home?: string; path?: string; poller?: Poller; keepalive?: AgyKeepaliveSupervisor; connectionLimits?: Partial<ConnectionLimits>; deliveryTimeoutMs?: number } = {}): Promise<HeadroomDaemon> {
+  static async create(options: { home?: string; path?: string; poller?: Poller; connectionLimits?: Partial<ConnectionLimits>; deliveryTimeoutMs?: number } = {}): Promise<HeadroomDaemon> {
     const home = await safeHeadroomDirectory(options.home);
     const path = options.path ?? socketPath(home);
     const problem = socketPathProblem(path);
     if (problem) throw new Error(problem);
-    return new HeadroomDaemon(await HeadroomStore.open(home), path,options.poller ?? pollAccounts, home, options.keepalive, { ...DEFAULT_CONNECTION_LIMITS, ...options.connectionLimits }, options.deliveryTimeoutMs);
+    return new HeadroomDaemon(await HeadroomStore.open(home), path,options.poller ?? pollAccounts, home, { ...DEFAULT_CONNECTION_LIMITS, ...options.connectionLimits }, options.deliveryTimeoutMs);
   }
 
   async start(): Promise<void> {
@@ -433,18 +390,6 @@ export class HeadroomDaemon {
     await this.bindWithRaceGuard();
     if (process.platform !== "win32") await chmod(this.path, 0o600);
     this.installReloadHandlers();
-    // Reap any agy left behind by a previous daemon (crash, forced kill, or
-    // a service restart mid-update) before deciding whether to launch a
-    // fresh one. Kept as its own tiny call -- see
-    // antigravity-keepalive.ts's sweepPreviousKeepalive() for the actual
-    // logic -- deliberately not folded into the socket setup above or the
-    // keepalive-start below, so it never has to move when either of those
-    // does.
-    await this.sweepStaleKeepalive();
-    // Warm the local source before the first scheduled poll. It supplies
-    // consumer quota without the retired Gemini CLI OAuth path.
-    try { await this.maybeStartKeepalive(await readAccounts(), startupPolicy); }
-    catch (error) { void appendDaemonLog(`antigravity startup: ${safeError(error)}`, this.home); }
     await this.schedulePrincipals();
     this.schedulingStarted = true;
     // Unconditional, before the maintenance scheduler's first pass: a fresh
@@ -464,200 +409,6 @@ export class HeadroomDaemon {
     void this.scheduleMaintenance().catch((error: unknown) => appendDaemonLog(`maintenance scheduler failed: ${safeError(error)}`, this.home));
   }
 
-  /** A sweep that throws leaves keepaliveUnverifiedPids exactly as it was
-   * (never emptied by a run that did not actually finish), and
-   * keepaliveSwept false, so maybeStartKeepalive() below treats a rejected
-   * sweep the same as one that found something unverified: refuse to launch
-   * this cycle, not "nothing to worry about". */
-  private async sweepStaleKeepalive(): Promise<void> {
-    try {
-      const result = await sweepPreviousKeepalive(this.home, {
-        log: (message) => { void appendDaemonLog(message, this.home); },
-        // An injected/already-running supervisor owns its UUID directory;
-        // startup reconciliation must never inspect that live launch.
-        skipLaunchId: this.keepalive?.launchId,
-      });
-      this.keepaliveUnverifiedPids = result.unverified;
-      this.keepaliveSwept = true;
-    }
-    catch (error) { this.keepaliveSwept = false; void appendDaemonLog(`antigravity keepalive sweep: ${safeError(error)}`, this.home); }
-  }
-
-  /** Start the owned agy PTY once an Antigravity poll needs it. `accounts`/
-   * `policy` are the caller's own pre-await snapshot; kept only for
-   * signature/call-site compatibility, and deliberately NOT used for the
-   * actual launch decision, which always re-reads fresh right before it --
-   * see that re-read's own comment for why trusting these parameters here
-   * would be wrong. */
-  // Never lets its own promise reject: currentAccounts()/readPolicy() below
-  // (called both here and inside the try block further down) can throw on
-  // a malformed accounts.toml/policy.toml, and this method is called
-  // fire-and-forget (no rejection handler) from the poll path -- an
-  // unguarded throw there becomes an unhandled promise rejection, which can
-  // terminate the whole daemon process over nothing worse than a bad edit
-  // to a config file. Every caller, awaited or detached, gets the same
-  // guarantee: a failed reload just defers this attempt and logs, exactly
-  // like the narrower catch around executablePath()/start() already did.
-  private async maybeStartKeepalive(accounts: Account[], policy: Policy): Promise<void> {
-    const pending = this.keepaliveReconcilePending;
-    if (pending) {
-      await pending;
-      return this.maybeStartKeepalive(accounts, policy);
-    }
-    const reconcile = this.attemptStartKeepalive(accounts, policy)
-      .catch((error) => { void appendDaemonLog(`antigravity keepalive: reload failed, deferring this attempt: ${safeError(error)}`, this.home); });
-    this.keepaliveReconcilePending = reconcile;
-    try { await reconcile; }
-    finally {
-      if (this.keepaliveReconcilePending === reconcile) this.keepaliveReconcilePending = undefined;
-    }
-  }
-
-  /** An Antigravity IDE language server or agy that Headroom did not start is
-   * already reachable. Headroom's own trees (the keepalive, recorded launch
-   * pids, live engine groups) never count. */
-  private async externalAntigravityServerPresent(): Promise<boolean> {
-    const owned = [this.keepalive?.pid, ...liveEngineGroupPids(), ...await recordedLaunchPids(this.home)]
-      .filter((pid): pid is number => typeof pid === "number");
-    const found = await externalAntigravityServerPids({ ownedRoots: owned });
-    if (found.length && !this.externalServerNoted) void appendDaemonLog("antigravity keepalive: an Antigravity server is already reachable; not running our own agy", this.home);
-    if (!found.length && this.externalServerNoted) void appendDaemonLog("antigravity keepalive: the external Antigravity server is gone; keepalive may start again", this.home);
-    this.externalServerNoted = found.length > 0;
-    return found.length > 0;
-  }
-
-  /** A local Antigravity server the native probe may read: the daemon's own
-   * keepalive, or an external one (IDE, the user's agy) that discovery found
-   * and that is the only reason our keepalive is not running. Discovery runs
-   * only while policy wants a keepalive, so the external half is gated on the
-   * same policy switch: with it off, nothing is probed, as before. */
-  private localAntigravityServerAvailable(policy: Policy): boolean {
-    return this.keepalive?.running === true || (this.externalServerNoted && policy.antigravity_keepalive && process.platform !== "win32");
-  }
-
-  /** The agy age watchdog, run once per poll pass and never overlapping itself.
-   * Tracked in notifyInFlight so stop() drains it. */
-  private runAgyWatchdogPass(policy: Policy): void {
-    if (this.stopping || this.agyWatchdogRunning || process.platform === "win32") return;
-    this.agyWatchdogRunning = true;
-    const maxAgeMs = (policy.agy_max_age_minutes ?? 10) * 60_000;
-    this.trackNotify(runAgyWatchdog({ home: this.home, maxAgeMs, exemptLaunchId: this.keepalive?.launchId })
-      .then(() => undefined)
-      .catch((error: unknown) => appendDaemonLog(`agy watchdog failed: ${safeError(error)}`, this.home))
-      .finally(() => { this.agyWatchdogRunning = false; }));
-  }
-
-  private async attemptStartKeepalive(accounts: Account[], policy: Policy): Promise<void> {
-    // An existing supervisor must be re-checked to ensure policy and the
-    // accounts it serves still justify it. A non-running supervisor with a
-    // pending restart (this.restart set, or mid-reap) must not
-    // survive `antigravity_keepalive = false` either by silently falling
-    // through to the freshPolicy return further down, which only ever
-    // declines to launch a NEW one and never stops an EXISTING one. Both
-    // route through the exact same serialized stop path (stopKeepaliveUnless
-    // / keepaliveStopPending) an accounts.toml-driven disable already uses,
-    // checked here -- before any launch logic gets a chance to run.
-    if (this.keepalive) {
-      const gateAccounts = await this.currentAccounts();
-      const gatePolicy = await readPolicy();
-      const stillJustified = gatePolicy.antigravity_keepalive
-        && gateAccounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account));
-      this.stopKeepaliveUnless(stillJustified, "policy or account disable");
-      if (!stillJustified) return;
-      // An IDE or agy server showed up since we started: stop ours at this
-      // check rather than run two.
-      if (await this.externalAntigravityServerPresent()) { this.stopKeepaliveUnless(false, "external Antigravity server reachable"); return; }
-      // A supervisor that still owns a lifecycle (a live child, an orphan
-      // reap, a scheduled restart) manages it itself; its pid-file discovery
-      // may still be pending, so a daemon sweep must not clear that evidence
-      // underneath it. An idle supervisor owns nothing and falls through to
-      // the normal sweep-and-launch path below.
-      if ((this.keepalive as { managingLifecycle?: boolean }).managingLifecycle) return;
-    }
-    // Never construct a new supervisor while an old one's stop() might still
-    // be reading or writing the same shared home/state-file paths -- see
-    // keepaliveStopPending's own doc comment.
-    if (this.keepaliveStopPending) await this.keepaliveStopPending;
-    if (this.stopping) return; // the daemon began shutting down while this call was waiting
-    // Re-swept on EVERY attempt, not just once per daemon process: evidence
-    // can appear after an earlier successful sweep -- most notably a
-    // just-disabled keepalive's own stop() leaving its state behind because
-    // it could not confirm agy was actually gone (see
-    // AgyKeepaliveSupervisor.stop's own doc comment) -- and a live daemon can
-    // disable/re-enable Antigravity any number of times without ever
-    // restarting, so "swept once, earlier" is not "still safe to trust now".
-    await this.sweepStaleKeepalive();
-    if (this.stopping) return;
-    if (!this.keepaliveSwept) {
-      void appendDaemonLog("antigravity keepalive: deferring a new launch -- the sweep before this attempt did not complete cleanly", this.home);
-      return;
-    }
-    if (this.keepaliveUnverifiedPids.length) {
-      // "until the next check": re-probe (ps-free) rather than trusting a
-      // sweep result that may be stale by now -- once every unverified pid
-      // has actually exited on its own, a fresh keepalive is free to start.
-      this.keepaliveUnverifiedPids = this.keepaliveUnverifiedPids.filter(isProcessGroupAlive);
-      if (this.keepaliveUnverifiedPids.length) {
-        void appendDaemonLog(`antigravity keepalive: deferring a new launch while pid(s) ${this.keepaliveUnverifiedPids.join(", ")} from a previous run remain unverified and alive`, this.home);
-        return;
-      }
-    }
-    // The caller's own `accounts`/`policy` were snapshotted before every
-    // `await` this function has made so far (keepaliveStopPending, the
-    // sweep, and -- moments from now -- executablePath below): a reload
-    // that disables Antigravity partway through can land in that window,
-    // and a poll that captured its snapshot before the reload must not have
-    // its own (correct) decision overridden by THIS call finishing on
-    // stale, already-captured data. Re-read fresh, immediately before the
-    // actual decision, rather than trusting the parameters for it.
-    const freshAccounts = await this.currentAccounts();
-    const freshPolicy = await readPolicy();
-    if (this.stopping) return;
-    if (!freshPolicy.antigravity_keepalive || process.platform === "win32") return;
-    // Centralized here (rather than trusting every caller to pre-filter) so
-    // a disabled Antigravity account never launches its keepalive, whether
-    // this is called from startup with the raw registry read or from a
-    // scheduled poll with an already-enabled-only list.
-    const antigravity = freshAccounts.find((account): account is ProviderAccount => usesAgyKeepalive(account) && isAccountEnabled(account));
-    if (!antigravity) return;
-    // agy_path is a value from accounts.toml; verify ownership, mode, and
-    // that it isn't a symlink before ever spawning it, the same bar every
-    // other executable Headroom runs must clear.
-    try {
-      const binary = await executablePath(resolveAgyBinary(antigravity.agy_path));
-      if (this.stopping) return; // right before start(): never launch after shutdown began
-      // executablePath() above is itself an await -- a disable that lands
-      // in ITS window is exactly as real a race as the ones the fresh
-      // read above this try block already guards against, and checking
-      // only `this.stopping` here missed it: nothing re-confirmed the
-      // account/policy were still enabled after that specific await, so a
-      // disable during the (potentially slow, filesystem-bound) lstat/stat
-      // work inside executablePath could still fall through to a launch.
-      // Re-read one last time, as the very last step before ever
-      // constructing or starting the supervisor.
-      const finalAccounts = await this.currentAccounts();
-      const finalPolicy = await readPolicy();
-      if (this.stopping) return;
-      // process.platform === "win32" was already ruled out by the fresh
-      // check above this try block, and the platform cannot change mid-run.
-      if (!finalPolicy.antigravity_keepalive) return;
-      const finalAntigravity = finalAccounts.find((account): account is ProviderAccount => usesAgyKeepalive(account) && isAccountEnabled(account));
-      if (!finalAntigravity) return;
-      // The executable was validated for the earlier selected account. A
-      // reload can replace that account or its agy_path while executablePath()
-      // awaits filesystem work; do not start the stale binary merely because
-      // some enabled Antigravity account still exists.
-      if (finalAntigravity.name !== antigravity.name || finalAntigravity.agy_path !== antigravity.agy_path) return;
-      // Only start our own agy when nobody else's server can answer the probe.
-      if (await this.externalAntigravityServerPresent()) return;
-      if (this.stopping) return;
-      this.keepalive ??= new AgyKeepaliveSupervisor({ binary, home: this.home });
-      this.keepalive.start();
-    } catch (error) {
-      void appendDaemonLog(`antigravity keepalive not started: ${safeError(error)}`, this.home);
-    }
-  }
-
   async stop(): Promise<void> {
     this.stopping = true;
     // Before anything below can await: no engine read may start from here on,
@@ -665,18 +416,8 @@ export class HeadroomDaemon {
     refuseEngineStarts();
     for (const timer of this.schedulers.values()) clearTimeout(timer);
     this.schedulers.clear();
-    // A disable cycle (currentAccounts()) may have a keepalive stop still in
-    // flight, tracked but deliberately not awaited there (see
-    // keepaliveStopPending's own doc comment) -- shutdown must wait for it
-    // too. Skipping this let a concurrent maybeStartKeepalive() (also
-    // awaiting the same promise, e.g. from a disable/re-enable poll racing
-    // this SIGTERM) resume and construct a brand new keepalive AFTER the
-    // server and store below were already closed, with nothing left running
-    // to supervise or stop it again.
-    if (this.keepaliveStopPending) await this.keepaliveStopPending;
     if (this.maintenanceTimer) clearTimeout(this.maintenanceTimer);
     this.maintenanceTimer = undefined;
-    await this.keepalive?.stop();
     // Any engine read still running must not outlive the daemon: TERM, then
     // KILL, the whole group, re-swept (bounded) until none is tracked. Starts
     // were refused above, so nothing new can appear behind the sweep.
@@ -1261,15 +1002,6 @@ export class HeadroomDaemon {
           version: this.startedVersion ?? await headroomVersion(),
           in_flight: this.inFlight.size,
           backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })),
-          keepalive: {
-            running: this.keepalive?.running === true,
-            pid: this.keepalive?.pid ?? null,
-            uptime_ms: this.keepalive?.uptimeMs ?? null,
-            login_state: this.keepalive?.loginState ?? "unknown",
-            /** An external Antigravity server (IDE, the user's agy) is serving reads, so our own keepalive is suppressed. */
-            external_server: this.externalServerNoted,
-            local_reads: Object.fromEntries(this.antigravityLocal),
-          },
         }; break;
         default: return reject(-32601, "Method not found");
       }
@@ -1494,19 +1226,16 @@ export class HeadroomDaemon {
     if ((await readNotifyConfig(this.home))?.channels.length) this.store.initializeNotificationEvents();
     const interval = (policy.principal_intervals[principal ?? ""] ?? policy.poll_interval_minutes) * 60_000;
     const blocked = this.backoff.get(key);
-    // Keepalive's local source has no vendor request budget. It is deliberately
-    // attempted during a remote backoff so a newly-warmed agy can recover status.
-    const warmOnly = blocked !== undefined && blocked.until > now && this.localAntigravityServerAvailable(policy);
-    if (blocked && blocked.until > now && !warmOnly) return { rate_limited: true };
-    if (!forced && principal === undefined && !warmOnly) {
+    if (blocked && blocked.until > now) return { rate_limited: true };
+    if (!forced && principal === undefined) {
       try {
         const accounts = await this.currentAccounts();
         const enabled = accounts.filter(isAccountEnabled);
         if (enabled.length && enabled.every((account) => (this.lastPoll.get(account.name) ?? 0) + (policy.principal_intervals[account.name] ?? policy.poll_interval_minutes) * 60_000 > now)) return { observations: [], failures: [] };
       } catch { /* A collection pass returns the useful configuration error. */ }
     }
-    if (forced && (this.lastPoll.get(key) ?? 0) + interval > now && !warmOnly) return { rate_limited: true };
-    if (!forced && (this.lastPoll.get(key) ?? 0) + interval > now && !warmOnly) return { observations: [], failures: [] };
+    if (forced && (this.lastPoll.get(key) ?? 0) + interval > now) return { rate_limited: true };
+    if (!forced && (this.lastPoll.get(key) ?? 0) + interval > now) return { observations: [], failures: [] };
     const accounts = await this.currentAccounts();
     const enabledAccounts = accounts.filter(isAccountEnabled);
     if (principal && accounts.some((account) => account.name === principal && !isAccountEnabled(account))) return { observations: [], failures: [] };
@@ -1523,13 +1252,8 @@ export class HeadroomDaemon {
     // join, yet did set lastPoll: without this re-check the late arrival
     // would fire a second, duplicate vendor poll. Same await-free step as
     // the inFlight check and set, so nothing can slip in between.
-    if (!forced && !warmOnly && (this.lastPoll.get(key) ?? 0) + interval > Date.now()) return { observations: [], failures: [] };
-    if (this.keepalive?.restartIfBinaryReplaced?.()) void appendDaemonLog("antigravity keepalive: agy updated itself; restarting it on the new binary", this.home);
+    if (!forced && (this.lastPoll.get(key) ?? 0) + interval > Date.now()) return { observations: [], failures: [] };
     const task = this.poller(principal, {
-      // "May probe a local Antigravity server": our keepalive, or one the
-      // discovery found that Headroom did not start (the IDE's).
-      daemonOwnsAntigravity: this.localAntigravityServerAvailable(policy),
-      antigravityLoginState: this.keepalive?.loginState ?? "unknown",
       claudeGrant: claudeGrantGate(this.store),
     }).then((rawResult) => {
       // Keep the daemon's bookkeeping closed even for an injected poller:
@@ -1559,19 +1283,6 @@ export class HeadroomDaemon {
       // as the notification pass above.
       void checkModelAvailability(this.store, accounts.filter((account): account is ProviderAccount => !isLocalAccount(account) && isAccountEnabled(account)))
         .catch((error: unknown) => appendDaemonLog(`model availability check failed: ${safeError(error)}`, this.home));
-      this.runAgyWatchdogPass(policy);
-      for (const [principalId, read] of Object.entries(result.antigravityLocal ?? {})) {
-        if (disabled.has(principalId)) continue;
-        this.antigravityLocal.set(principalId, read);
-        const unsettled = Object.entries(read.lanes ?? {}).filter(([, state]) => state !== "fresh").map(([lane, state]) => `${lane} ${state}`);
-        void appendDaemonLog(`antigravity local ${principalId}: ${read.outcome} (${read.payload_kind}${unsettled.length ? `; ${unsettled.join(", ")}` : ""})`, this.home);
-      }
-      if (this.schedulingStarted && enabledAccounts.some((account) => usesAgyKeepalive(account))) {
-        // maybeStartKeepalive() never rejects, but this detached call is guarded again anyway (defense in
-        // depth), so a future change can never turn it into an unhandled rejection by accident.
-        void this.maybeStartKeepalive(enabledAccounts, policy)
-          .catch((error: unknown) => appendDaemonLog(`antigravity keepalive: unexpected error from a poll-triggered start attempt: ${safeError(error)}`, this.home));
-      }
       // A gate-blocked skip renders the exact same failed observation reason
       // as a real denial on purpose (see PollResult.claudeProbeOutcomes), so
       // the audit outcome comes from the collector's own record of what it
@@ -1596,7 +1307,7 @@ export class HeadroomDaemon {
       if (protectedFailure) {
         const previous = this.backoff.get(key)?.failures ?? 0;
         this.backoff.set(key, { failures: previous + 1, until: Date.now() + Math.min(3_600_000, 60_000 * 2 ** previous) });
-      } else if (!warmOnly) this.backoff.delete(key);
+      } else this.backoff.delete(key);
       return result;
     }).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, task);
@@ -1649,13 +1360,6 @@ export class HeadroomDaemon {
     catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         this.accounts = []; this.accountsMtime = undefined;
-        // No accounts.toml at all means no Antigravity account is enabled
-        // either: falls through to the SAME stop-if-nothing-enabled check
-        // the normal path below applies, rather than returning early and
-        // skipping it -- which used to leave a keepalive that was running
-        // when accounts.toml got deleted running (or endlessly retrying its
-        // own restart) forever, with nothing left in the config to justify it.
-        this.stopKeepaliveIfNoneEnabled(this.accounts);
         return this.accounts;
       }
       throw error;
@@ -1675,46 +1379,7 @@ export class HeadroomDaemon {
       this.backoff.delete(name);
     }
     if (this.schedulingStarted) for (const account of accounts) if (isAccountEnabled(account) && (!prior.has(account.name) || !isAccountEnabled(priorAccounts.get(account.name)!))) void this.schedulePrincipal(account.name);
-    this.stopKeepaliveIfNoneEnabled(accounts);
     return this.accounts;
-  }
-
-  /** An existing keepalive with no enabled Antigravity account left to serve
-   * (the last one was disabled, removed outright, or accounts.toml itself
-   * was deleted -- see both currentAccounts() call sites) must stop -- an
-   * `accounts.toml` edit that disables Antigravity while the daemon is
-   * already running must not leave its `agy` process running unsupervised.
-   * A thin wrapper over stopKeepaliveUnless() -- see that method's own doc
-   * comment for why EXISTENCE, not `.running`, is the right gate. */
-  private stopKeepaliveIfNoneEnabled(accounts: Account[]): void {
-    this.stopKeepaliveUnless(accounts.some((account) => isAccountEnabled(account) && usesAgyKeepalive(account)), "disabled");
-  }
-
-  /** Shared serialized-stop path for every reason an existing keepalive can
-   * stop being justified: no enabled Antigravity account left (accounts.toml,
-   * via stopKeepaliveIfNoneEnabled) or the policy itself now disables it
-   * (policy.toml, via attemptStartKeepalive's own top-of-function check) --
-   * a policy-level disable must stop an existing supervisor exactly as
-   * surely as an account-level one already did, through this one path,
-   * rather than each caller growing its own ad hoc stop logic.
-   * Checked by EXISTENCE (`this.keepalive`), not `.running`: a supervisor
-   * that is mid-reap after a crash, or merely has a scheduled restart
-   * pending (this.restart set), reports `running` as false too, but will
-   * still relaunch on its own the moment that reap or timer resolves unless
-   * .stop() -- which clears its restart timer and sets its own `stopping`
-   * flag -- is actually called on it. */
-  private stopKeepaliveUnless(justified: boolean, reason: string): void {
-    if (this.keepalive && !justified) {
-      const keepalive = this.keepalive;
-      this.keepalive = undefined;
-      // Tracked (not fired-and-forgotten): maybeStartKeepalive() awaits this
-      // before ever constructing a replacement supervisor, so a quick
-      // disable-then-re-enable can never start a new one while this stop()
-      // is still reading or writing the shared home/state-file paths.
-      this.keepaliveStopPending = keepalive.stop()
-        .catch((error: unknown) => { void appendDaemonLog(`antigravity keepalive stop (${reason}): ${safeError(error)}`, this.home); })
-        .finally(() => { this.keepaliveStopPending = undefined; });
-    }
   }
 }
 

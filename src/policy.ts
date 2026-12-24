@@ -49,8 +49,8 @@ export interface Policy {
    * `reserve`, an expired entry's ORIGINAL percent is kept here (not zeroed)
    * so `policy show` and a refusal's attribution can still name what lapsed. */
   reserve_meta: Record<string, ReserveEntry>;
-  /** Keep one daemon-owned `agy` PTY alive for warm local Antigravity reads. Opt-in: default false. */
-  antigravity_keepalive: boolean;
+  /** Keys found in policy.toml that no longer do anything; doctor names them. */
+  retired_settings: string[];
   /** "even" (default): under the default "pro_rata" allowance (see below),
    * `gate` enforces the pro-rata line and burst check for a 5h need, and
    * `fill` only offers the window's full remaining points in its last 45
@@ -91,10 +91,6 @@ export interface Policy {
    * fresh or explicit not_enforced reading before the stale-lane canary
    * raises `lane_stale`. The canary ignores the notify event switches. */
   canary_stale_after_hours: number;
-  /** From the top-level `agy_max_age_minutes`: minutes a Headroom-started agy
-   * process may run before the daemon's age watchdog kills it. The single
-   * daemon-owned keepalive is exempt. */
-  agy_max_age_minutes: number;
   /** policy.toml's own mtime, ISO, as read by config.ts's readPolicy() --
    * null when the file does not exist (defaults in force) or this Policy
    * came straight from parsePolicy() with no file behind it (most unit
@@ -105,7 +101,7 @@ export interface Policy {
 
 export const defaultPolicy: Policy = {
   freeze_reserve_pct: 10, pace_grace_fraction: 0.10, staleness_minutes: 15, poll_interval_minutes: 5, principal_intervals: {}, reserve: {}, reserve_meta: {},
-  antigravity_keepalive: false, pacing: "even", allowance: "pro_rata", statusline_snapshot_dirs: [], update_check: true, claude_probe: false, canary_stale_after_hours: 6, agy_max_age_minutes: 10, policy_mtime: null,
+  retired_settings: [], pacing: "even", allowance: "pro_rata", statusline_snapshot_dirs: [], update_check: true, claude_probe: false, canary_stale_after_hours: 6, policy_mtime: null,
 };
 
 /** True once `entry.until` (an ISO instant) is at or before `now`. Entries
@@ -170,7 +166,7 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
   let inFreezeReserve = false;
   let freezeReserveMeta: { reason?: string; set_at?: string; until?: string } | undefined;
   let proxy: string | undefined;
-  let antigravityKeepalive: boolean | undefined;
+  const retired = new Set<string>();
   let updateCheck: boolean | undefined;
   let claudeProbe: boolean | undefined;
   let pacing: Policy["pacing"] | undefined;
@@ -178,7 +174,6 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
   let statuslineSnapshotDirs: string[] | undefined;
   let inCanary = false;
   let canaryStaleAfterHours: number | undefined;
-  let agyMaxAgeMinutes: number | undefined;
   for (const raw of text.split("\n")) {
     const line = stripTomlComment(raw).trim();
     if (/^\[canary\]$/.test(line)) { principal = undefined; inReserve = false; reserveEntryKey = undefined; inFreezeReserve = false; inCanary = true; continue; }
@@ -240,11 +235,8 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
     if (principal && interval) { principalIntervals[principal] = Number(interval[1]); continue; }
     const proxyMatch = /^proxy\s*=\s*"([^"\\]+)"\s*$/.exec(line);
     if (proxyMatch) { try { const url = new URL(proxyMatch[1]); if (!/^https?:$/.test(url.protocol)) throw new Error("invalid"); proxy = url.toString(); continue; } catch { throw new Error("Invalid Headroom proxy"); } }
-    const keepalive = /^antigravity_keepalive\s*=\s*(true|false)\s*$/.exec(line);
-    if (keepalive) { antigravityKeepalive = keepalive[1] === "true"; continue; }
-    const agyMaxAgeMatch = /^agy_max_age_minutes\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*$/.exec(line);
-    if (agyMaxAgeMatch) { agyMaxAgeMinutes = Number(agyMaxAgeMatch[1]); continue; }
-    if (/^agy_max_age_minutes\s*=/.test(line)) throw new Error("Invalid Headroom policy");
+    const retiredKey = /^(antigravity_keepalive|agy_max_age_minutes)\s*=/.exec(line);
+    if (retiredKey) { retired.add(retiredKey[1]); continue; }
     const updateCheckMatch = /^update_check\s*=\s*(true|false)\s*$/.exec(line);
     if (updateCheckMatch) { updateCheck = updateCheckMatch[1] === "true"; continue; }
     const claudeProbeMatch = /^claude_probe\s*=\s*(true|false)\s*$/.exec(line);
@@ -285,8 +277,8 @@ export function parsePolicy(text: string, now: Date = new Date()): Policy {
     reserves[key] = reserveEntryExpired(entry, now) ? 0 : entry.percent;
   }
   if (freezeReserveMeta) reserveMeta.freeze_reserve_pct = { percent: freeze, ...freezeReserveMeta };
-  if (!Number.isFinite(freeze) || freeze < 0 || freeze > 100 || !Number.isFinite(grace) || grace < 0 || grace > 1 || !Number.isFinite(stale) || stale <= 0 || !Number.isFinite(interval) || interval <= 0 || Object.values(principalIntervals).some((value) => !Number.isFinite(value) || value <= 0) || Object.values(reserves).some((value) => !Number.isFinite(value) || value < 0 || value > 100) || (canaryStaleAfterHours !== undefined && (!Number.isFinite(canaryStaleAfterHours) || canaryStaleAfterHours < 0.25 || canaryStaleAfterHours > 720)) || (agyMaxAgeMinutes !== undefined && (!Number.isFinite(agyMaxAgeMinutes) || agyMaxAgeMinutes < 1 || agyMaxAgeMinutes > 1440))) throw new Error("Invalid Headroom policy");
-  return { freeze_reserve_pct: freeze, pace_grace_fraction: grace, staleness_minutes: stale, poll_interval_minutes: interval, principal_intervals: principalIntervals, reserve: reserves, reserve_meta: reserveMeta, antigravity_keepalive: antigravityKeepalive ?? defaultPolicy.antigravity_keepalive, pacing: pacing ?? defaultPolicy.pacing, allowance: allowance ?? defaultPolicy.allowance, statusline_snapshot_dirs: statuslineSnapshotDirs ?? defaultPolicy.statusline_snapshot_dirs, update_check: updateCheck ?? defaultPolicy.update_check, claude_probe: claudeProbe ?? defaultPolicy.claude_probe, canary_stale_after_hours: canaryStaleAfterHours ?? defaultPolicy.canary_stale_after_hours, agy_max_age_minutes: agyMaxAgeMinutes ?? defaultPolicy.agy_max_age_minutes, policy_mtime: null, ...(proxy ? { proxy } : {}) };
+  if (!Number.isFinite(freeze) || freeze < 0 || freeze > 100 || !Number.isFinite(grace) || grace < 0 || grace > 1 || !Number.isFinite(stale) || stale <= 0 || !Number.isFinite(interval) || interval <= 0 || Object.values(principalIntervals).some((value) => !Number.isFinite(value) || value <= 0) || Object.values(reserves).some((value) => !Number.isFinite(value) || value < 0 || value > 100) || (canaryStaleAfterHours !== undefined && (!Number.isFinite(canaryStaleAfterHours) || canaryStaleAfterHours < 0.25 || canaryStaleAfterHours > 720))) throw new Error("Invalid Headroom policy");
+  return { freeze_reserve_pct: freeze, pace_grace_fraction: grace, staleness_minutes: stale, poll_interval_minutes: interval, principal_intervals: principalIntervals, reserve: reserves, reserve_meta: reserveMeta, retired_settings: [...retired], pacing: pacing ?? defaultPolicy.pacing, allowance: allowance ?? defaultPolicy.allowance, statusline_snapshot_dirs: statuslineSnapshotDirs ?? defaultPolicy.statusline_snapshot_dirs, update_check: updateCheck ?? defaultPolicy.update_check, claude_probe: claudeProbe ?? defaultPolicy.claude_probe, canary_stale_after_hours: canaryStaleAfterHours ?? defaultPolicy.canary_stale_after_hours, policy_mtime: null, ...(proxy ? { proxy } : {}) };
 }
 
 /** "; next poll ~HH:MM" appended to a stale reading's reason, estimated from

@@ -246,32 +246,23 @@ unavailable rather than evidence that its models remain available.
 
 ## Antigravity
 
-Headroom reads the local quota summary of a logged-in Antigravity CLI (`agy`). The bundled
-reader finds the Antigravity language server in the process list, takes its local port and,
-where the process has one, the local CSRF token from its command line, and asks that server on
-127.0.0.1 for the quota summary. It never reads agy's OAuth or session credential. Quota does not
-need Gemini CLI, read its OAuth credentials, or call the retired consumer Code Assist path. The
-daemon owns a hidden agy process on macOS/Linux; agy owns authentication and token refresh.
-The daemon reads the tail of agy's newest log under `~/.gemini/antigravity-cli/log` for
-login-state markers only. The optional model-list check below is the one exception, and it is
-off by default.
+Headroom runs `agy usage` for each Antigravity account on each poll and reads the quota table
+it prints. agy owns authentication and token refresh; Headroom never reads agy's OAuth or session
+credential, and never leaves an agy process running. Quota does not need Gemini CLI, read its
+OAuth credentials, or call the retired consumer Code Assist path. A CLI or MCP read without a
+daemon runs the same command.
 
-The npm and Homebrew packages include the reader for macOS 14 or later, on both Apple
-silicon and Intel. Headroom verifies its bundled SHA-256 record before every use. No Swift
-toolchain or separate engine download is needed. Linux and Windows packages do not supply
-an Antigravity reader.
+Developed and used on macOS. The same code runs on Linux and Windows, but has not been verified
+there against a real `agy`, and a separate `home` on Windows is not verified either.
 
-Setup on macOS:
+Setup:
 
 1. Install [Antigravity CLI](https://antigravity.google/docs/cli/) and run `agy` to sign in.
+   Google's terms restrict using third-party tools with Antigravity; read them first.
 2. Install or update Headroom, then run `headroom setup` on a new installation. This discovers
    accounts and installs the daemon. For an existing installation, preserve your account file
    and add the entry below if it is missing.
-3. If no service is installed, run `headroom install-service`, then the load command it prints.
-   Homebrew service users can run `brew services start headroom` instead.
-4. Check `headroom doctor` and `headroom --principal antigravity --refresh --json`.
-   The daemon warms agy at startup. An initial reading can remain UNKNOWN until its quota
-   summary is ready; subsequent scheduled polls retry it.
+3. Check `headroom doctor` and `headroom --principal antigravity --refresh --json`.
 
 ```toml
 [[accounts]]
@@ -281,24 +272,23 @@ location = "agy"
 adapter = "native-ts"
 ```
 
-The keepalive is opt-in: set `antigravity_keepalive = true` in policy.toml to enable it (default
-`false`). Google's terms restrict using third-party tools with Antigravity; read them first. Discovery finds
-agy on PATH or its installation directory. An optional `agy_path` in the account entry
-selects an explicit executable when the service cannot find it. Rerunning discovery replaces
-the account file, including manually configured entries.
+Discovery finds agy on PATH or its installation directory. An optional `agy_path` in the account
+entry selects an explicit executable when the service cannot find it. An account without `home`
+is read under your own home directory; see [spec.md](spec.md#accountstoml-principal-keys) for
+additional logins. Rerunning discovery replaces the account file, keeping accounts that have a
+`home`.
 
-`headroom engine install` reports the packaged reader as already available. If doctor reports
-an integrity failure, reinstall Headroom; it never bypasses a damaged reader by selecting an
-unverified development build. Source checkouts can still use `npm run engine:build` when no
-packaged reader exists.
+Earlier versions could keep a hidden `agy` running and read its local server
+(`antigravity_keepalive`). agy 1.6 serves that API over plain HTTP only, so it is retired.
+`antigravity_keepalive` and `agy_max_age_minutes` in `policy.toml` still load, do nothing, and
+`headroom doctor` says to remove them. Doctor also reports orphaned `agy` processes with the
+command to end them.
 
 Meters are `<principal>:gemini` and `<principal>:claude-gpt`, each with five-hour and
-weekly windows. Missing readers, login failures and unavailable summaries remain UNKNOWN.
-Idle windows with real fractions can carry a doubt marker when their reset time matches
-fetch time plus window length; availability alone is never reported as unused capacity.
+weekly windows. A missing binary, a login failure or unrecognised output remains UNKNOWN.
 
-A genuinely idle five-hour (rolling) window can go further: when `retrieveUserQuota`
-succeeds but omits the five-hour bucket entirely (nothing to report, not an error), Headroom
+A genuinely idle five-hour (rolling) window can go further: when `agy usage`
+succeeds but omits the five-hour line entirely (nothing to report, not an error), Headroom
 reports that window `not_enforced` instead of failed -- no invented quantity, percentage or
 reset, shown as `5h n/a (vendor sent no 5h bucket in this response)`. This replaces a stale
 frozen reading immediately (the newer `not_enforced` observation outranks an old `fresh` one
@@ -310,27 +300,21 @@ disabled, with no usable fraction. That lane is stored `failed` (never `not_enfo
 `blocked: weekly exhausted until <reset>` and `metadata.lane_state: "blocked_by_weekly"`: a known
 state (status shows "blocked until <reset>", the stale-lane canary accepts it, doctor does not call the source broken), with no
 capacity (`gate --need 5h:N`, `can` and `plan` refuse it for that lane). The other lanes of the
-same read stay fresh. Both Antigravity paths (the daemon's local read and the remote
-`retrieveUserQuota` adapter) classify every lane with one shared classifier,
-`src/antigravity-lanes.ts`: fresh, blocked by weekly, loading, missing, unavailable
-(availability-only answer) or error (the engine's own error text kept).
+same read stay fresh. One classifier, `src/antigravity-lanes.ts`, decides each lane: fresh,
+blocked by weekly, loading, missing or error.
 
-### Model catalog (`model_available`)
+### Model catalog
 
-Complete local agy quota reads automatically record the model IDs and labels
-from the probe's existing `GetUserStatus` response. No Gemini CLI credential or
-policy opt-in is needed. A missing, empty, malformed or partial model list is
-unavailable evidence. Failed, loading, availability-only or incomplete quota
-reads cannot learn or retire models. The first complete read seeds silently;
-later new IDs produce `model_available`. Retirement requires three complete
-reads without the model, using the same catalog store as Claude and Codex.
+Headroom no longer learns Antigravity's model list: it came from the retired local server, and
+`agy usage` does not print one. Models recorded by earlier versions stay in `headroom models`.
+Headroom makes no Google call for the model list. An old `antigravity_model_catalog` key in
+`policy.toml` is accepted and ignored.
 
-Headroom makes no Google call for the model list and never reads the Gemini CLI's OAuth file. An old `antigravity_model_catalog` key in `policy.toml` is accepted and ignored.
 The fixed weekly window gets no such treatment: a missing weekly bucket stays a `failed`
 (UNKNOWN) read, since the vendor has never been observed to omit it while healthy.
 
-`headroom doctor` distinguishes the native reader, login state and successful quota read.
-`--shape` is not available for this local source; use status JSON and doctor.
+A failed read names its cause in status. `--shape` is not available for this source; use status
+JSON and doctor.
 
 ## Gemini CLI (retired in Headroom)
 

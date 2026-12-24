@@ -134,42 +134,6 @@ describe("daemon JSON-RPC", () => {
     });
   });
 
-  it("keeps a warm local Antigravity read running while its remote source is backed off", async () => {
-    const root = await mkdtemp(join(tmpdir(), "headroom-daemon-warm-")); temporary.push(root);
-    // An enabled Antigravity account must be on file, at the SAME home
-    // currentAccounts() actually reads (HEADROOM_HOME, not the `home` option
-    // handed to HeadroomDaemon.create -- accountsPath() resolves independently
-    // of it): currentAccounts() now stops (and discards) any keepalive the
-    // CURRENT config does not justify, including one injected directly, as
-    // this fixture's is, and an absent/non-antigravity accounts.toml would
-    // otherwise stop this one out from under the assertions below before
-    // they ever run.
-    await writeFile(join(root, "policy.toml"), "claude_probe = true\n", { mode: 0o600 });
-    await writeFile(join(root, "accounts.toml"), [
-      "[[accounts]]", 'name = "antigravity"', "enabled = true",
-      'vendor = "antigravity"', 'location = "agy"', 'adapter = "native-ts"', 'agy_path = "/bin/true"', "",
-    ].join("\n"), { mode: 0o600 });
-    await withHeadroomHome(root, async () => {
-      const options: Array<Record<string, unknown> | undefined> = [];
-      // stop() must return a real Promise, matching AgyKeepaliveSupervisor's
-      // own signature: currentAccounts() may legitimately try to stop this
-      // keepalive (e.g. once the account above is filtered out again), and a
-      // synchronous no-op stop() here would throw when daemon code awaits or
-      // chains it.
-      const keepalive = { running: true, pid: 17, uptimeMs: 2_000, start() {}, stop() { return Promise.resolve(); } } as never;
-      const daemon = await HeadroomDaemon.create({ home: root, path: join(root, "headroom.sock"), keepalive, poller: async (_principal, option) => {
-        options.push(option as Record<string, unknown> | undefined);
-        return { observations: [], failures: [], antigravityLocal: { antigravity: { outcome: "failed", payload_kind: "none" as const, at: "2026-09-03T12:00:00Z" } } };
-      } });
-      const internal = daemon as unknown as { backoff: Map<string, { failures: number; until: number }>; poll(principal: string | undefined, forced: boolean): Promise<unknown>; antigravityLocal: Map<string, unknown> };
-      internal.backoff.set("all", { failures: 1, until: Date.now() + 60_000 });
-      await internal.poll(undefined, false);
-      expect(options).toEqual([expect.objectContaining({ daemonOwnsAntigravity: true })]);
-      expect(internal.antigravityLocal.get("antigravity")).toMatchObject({ outcome: "failed", payload_kind: "none" });
-      await daemon.stop();
-    });
-  });
-
   it("never spawns the Claude probe in the poll path once a keychain grant marker exists for the principal", async () => {
     const root = await mkdtemp(join(tmpdir(), "headroom-daemon-grant-gate-")); temporary.push(root);
     await mkdir(root, { recursive: true, mode: 0o700 });
@@ -819,79 +783,6 @@ describe("MCP direct status shares a persisted backoff across calls", () => {
       const result = await directStatus();
       const row = (result.observations as Observation[]).find((item) => item.meter_id === "codex-main:main");
       expect(row?.reason).toMatch(/^rate limited by the vendor \(429\); backing off until \d\d:\d\d$/);
-    });
-  });
-});
-
-describe("Antigravity keepalive startup", () => {
-  async function keepaliveTestHome(): Promise<{ root: string; agyPath: string }> {
-    const root = await mkdtemp(join(tmpdir(), "headroom-daemon-keepalive-lazy-")); temporary.push(root);
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const agyPath = join(root, "fake-agy");
-    await writeFile(agyPath, "#!/bin/sh\n", { mode: 0o700 });
-    await writeFile(join(root, "policy.toml"), "claude_probe = true\n", { mode: 0o600 });
-    await writeFile(join(root, "accounts.toml"), [
-      "[[accounts]]",
-      'name = "antigravity"',
-      'vendor = "antigravity"',
-      'location = "/nonexistent/.gemini"',
-      'adapter = "native-ts"',
-      `agy_path = ${JSON.stringify(agyPath)}`,
-      "",
-    ].join("\n"), { mode: 0o600 });
-    return { root, agyPath };
-  }
-
-  const failedRemote: Observation = {
-    principal_id: "antigravity", meter_id: "antigravity:gemini", window: { kind: "rolling", minutes: 300, enforcement: "hard" },
-    quantity: null, resets_at: null, observed_at: "2026-09-05T12:00:00Z", fetched_at: "2026-09-05T12:00:00Z",
-    source: "remote:antigravity", truth: "estimated", freshness: "failed", confidence: 0, adapter_version: "test", upstream_schema_version: "test",
-    reason: "quota endpoint returned availability only",
-  };
-
-  it("never starts keepalive from poll() alone when the daemon has never been start()ed", async () => {
-    const { root } = await keepaliveTestHome();
-    await withHeadroomHome(root, async () => {
-      const started = vi.fn();
-      const keepalive = { running: false, pid: undefined, uptimeMs: undefined, loginState: "unknown", start: started, stop() {} } as never;
-      const daemon = await HeadroomDaemon.create({
-        home: root, path: join(root, "headroom.sock"), keepalive,
-        poller: async () => ({ observations: [failedRemote], failures: [] }),
-      });
-      const internal = daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
-      try {
-        // this.schedulingStarted stays false without a real start() -- the
-        // same guard that already protects currentAccounts()'s own
-        // principal-scheduling side effect from firing early.
-        await internal.poll(undefined, true);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(started).not.toHaveBeenCalled();
-      } finally { await daemon.stop(); }
-    });
-  });
-
-  it("starts configured keepalive before the first poll", async () => {
-    const { root } = await keepaliveTestHome();
-    await writeFile(join(root, "policy.toml"), "antigravity_keepalive = true\n", { mode: 0o600 });
-    await withHeadroomHome(root, async () => {
-      const started = vi.fn();
-      const keepalive = { running: false, pid: undefined, uptimeMs: undefined, loginState: "unknown", start: started, stop() {} } as never;
-      const daemon = await HeadroomDaemon.create({
-        // daemon.start() actually listen()s here (unlike the sibling test
-        // above, which never starts the daemon) -- a plain filesystem path
-        // fails with EACCES on a real win32 host, which only listens on
-        // `\\.\pipe\...` names. See testSocketPath's own comment.
-        home: root, path: testSocketPath(root, "keepalive"), keepalive,
-        poller: async () => ({ observations: [failedRemote], failures: [] }),
-      });
-      try {
-        await daemon.start();
-        // The Antigravity keepalive (a `script`-owned PTY around agy) is
-        // POSIX-only -- daemon.ts's maybeStartKeepalive() short-circuits on
-        // win32 before ever calling start(), by design (no `script`/PTY
-        // equivalent wired up there yet).
-        expect(started).toHaveBeenCalledTimes(process.platform === "win32" ? 0 : 1);
-      } finally { await daemon.stop(); }
     });
   });
 });

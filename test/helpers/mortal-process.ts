@@ -65,6 +65,12 @@ export function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
+/** True while any member of the process group `pid` leads still exists. */
+export function isProcessGroupAlive(pid: number): boolean {
+  try { process.kill(-pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
 function sigkill(pid: number): void {
   try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   if (process.platform !== "win32") { try { process.kill(-pid, "SIGKILL"); } catch { /* not a group leader */ } }

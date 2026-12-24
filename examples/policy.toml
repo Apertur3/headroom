@@ -4,10 +4,6 @@ freeze_reserve_pct = 10
 pace_grace_fraction = 0.10
 staleness_minutes = 15
 poll_interval_minutes = 5
-# Opt-in, off by default. Keeps a daemon-owned `agy` pseudo-terminal warm for real local
-# quota summaries: one background process and pseudo-terminal (small but continuous energy cost).
-# Google's terms restrict using third-party tools with Antigravity; check them first.
-# antigravity_keepalive = false
 # Off by default. true: when the statusline snapshot is stale, Headroom reads Claude Code's token
 # (macOS Keychain or .credentials.json) and calls Anthropic's usage endpoint as `headroomd/<version>`.
 # false: the statusline snapshot is the only Claude source; no Keychain or network access.

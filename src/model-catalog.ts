@@ -16,8 +16,6 @@
  *  - Claude: Claude Code's own local model-catalog cache under the config
  *    dir (`cache/model-catalog/*.json`), one file per token the CLI has
  *    used; the newest by `fetchedAt` wins. No network call at all.
- *  - Antigravity local: the native probe's model list is carried on quota
- *    observations and folded by insertPoll through the same store catalog.
  *
  * A vendor with no available source (Claude with no catalog cache yet,
  * Codex with no `models_cache.json`) is reported as `undefined`, never an

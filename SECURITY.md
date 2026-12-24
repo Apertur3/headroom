@@ -75,10 +75,9 @@ file you save yourself.
    The packaged macOS native reader is part of the npm artifact, whose integrity and provenance
    cover both binary and digest. Each resolution checks the digest, regular file types, ownership
    and permissions under the package root. A missing digest, changed binary or unsafe path fails
-   closed; it never falls through to an unverified development build. Antigravity quota uses agy
-   through its local quota summary (a local CSRF token from agy's process command line, where
-   present; never agy's OAuth or session credential). Headroom never reads the Gemini CLI's
-   OAuth file. The Claude probe is opt-in (`claude_probe = true` in `policy.toml`); by default
+   closed; it never falls through to an unverified development build. Antigravity quota comes from
+   running `agy usage`, never from agy's OAuth or session credential. Headroom never reads the
+   Gemini CLI's OAuth file. The Claude probe is opt-in (`claude_probe = true` in `policy.toml`); by default
    Claude is read from the statusline snapshot only, with no Keychain or network access. Every
    vendor request identifies itself as `headroomd/<version>`.
 6. **No debug surfaces in release.** No debug endpoints, no source maps (disabled in the build,
@@ -171,10 +170,8 @@ file you save yourself.
     vendor payload itself claims, and `headroom doctor` prints a one-line notice on any principal
     using it. Prefer the `native-ts` adapter, which stays inside this allowlist end to end;
     `codexbar` exists for providers that adapter does not yet cover.
-13. **Antigravity source eligibility.** The daemon-kept `agy` session is the primary Antigravity
-    source. The remote Google OAuth fallback is only available to accounts whose Gemini Code
-    Assist tier is still served; a vendor refusal includes its HTTP status and redacted reason
-    code/message, but never the OAuth token or email address.
+13. **Antigravity source.** `agy usage` is the only Antigravity source. Headroom runs it with a
+    timeout and an output limit, and never leaves an `agy` process running.
 14. **Fail closed.** A meter with no observation at all -- a fresh install, a misspelled routing
     entry, an adapter that never ran -- is `UNKNOWN`, never treated as unenforced; `can` returns
     `NO` with a reason naming the meter, never silently authorizes. A routing action class whose

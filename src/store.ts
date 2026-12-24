@@ -1,4 +1,3 @@
-import { antigravityModelCatalog, antigravityPayloadFromEngineRows, classifyAntigravityLanes } from "./antigravity-lanes.js";
 import { constants as fsConstants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -791,21 +790,6 @@ export class HeadroomStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const stored = this.insertAll(observations);
-      // Learn from this poll, never cached sibling lanes. Classification also
-      // accepts a known weekly block as settled, while loading/error reads
-      // and engines without a full model list cannot alter the catalog.
-      for (const principal of new Set(observations.map((row) => row.principal_id))) {
-        const rows = observations.filter((row) => row.principal_id === principal);
-        const models = antigravityModelCatalog(rows);
-        if (!models || !classifyAntigravityLanes(antigravityPayloadFromEngineRows(rows, principal).payload).complete) continue;
-        if (!rows.every((row) => Number.isFinite(Date.parse(row.fetched_at)))) continue;
-        const at = rows.reduce((earliest, row) => Date.parse(row.fetched_at) < Date.parse(earliest) ? row.fetched_at : earliest, rows[0]!.fetched_at);
-        const key = `antigravity_model_read:${principal}`;
-        const previous = this.daemonState(key);
-        if (previous && Date.parse(previous) >= Date.parse(at)) continue;
-        this.foldModelCatalog(principal, "antigravity", models, new Date(at));
-        this.setDaemonState(key, at);
-      }
       const byMeter = new Map<string, StoredObservation[]>();
       // Every windowed row this poll carried, in any state: a lane the vendor
       // answered for (failed, blocked, loading) is present, only a lane the
@@ -1924,11 +1908,7 @@ export class HeadroomStore {
   /** Shared fold within the caller's write transaction. */
   private foldModelCatalog(principalId: string, vendor: string, models: readonly { id: string; name?: string | null }[], now: Date, retireMissing = true): { seeded: boolean; added: string[]; retired: string[] } {
     const at = now.toISOString();
-    // Separate the local baseline from legacy/remote initialization on upgrade.
-    // Only locally observed Antigravity ids are eligible for local retirement.
-    const initializedKey = vendor === "antigravity"
-      ? `model_catalog_${retireMissing ? "local" : "remote"}_initialized:${principalId}`
-      : `model_catalog_initialized:${principalId}`;
+    const initializedKey = `model_catalog_initialized:${principalId}`;
     const existingRows = this.prepared("SELECT * FROM known_models WHERE principal_id = ?").all(principalId).map(knownModelFromRow);
     const seeded = this.daemonState(initializedKey) === undefined;
     const existingById = new Map(existingRows.map((row) => [row.model_id, row]));
@@ -1940,7 +1920,6 @@ export class HeadroomStore {
     });
     const added: string[] = [];
     for (const model of unique) {
-      if (vendor === "antigravity" && retireMissing) this.setDaemonState(`model_local:${principalId}:${model.id}`, at);
       const existing = existingById.get(model.id);
       if (!existing) {
         this.prepared("INSERT INTO known_models (principal_id, vendor, model_id, model_name, first_seen_at, last_seen_at, retired_at) VALUES (?,?,?,?,?,?,NULL)")
@@ -1958,7 +1937,7 @@ export class HeadroomStore {
     const retired: string[] = [];
     if (!seeded) for (const row of existingRows) {
       if (seenIds.has(row.model_id) || row.retired_at) continue;
-      if (!retireMissing || (vendor === "antigravity" && !this.daemonState(`model_local:${principalId}:${row.model_id}`))) continue;
+      if (!retireMissing) continue;
       const key = `model_missing:${principalId}:${row.model_id}`;
       const misses = Number(this.daemonState(key) ?? 0) + 1;
       this.setDaemonState(key, String(misses));

@@ -75,11 +75,9 @@ statusline ─┘        │            ├── native:local adapter (OpenAI-c
   run conformance fixtures. Upstream drift breaks a test, not a user.
 - **Engine (fallback).** The runner for the upstream CodexBarCLI stays as a fallback and as
   the conformance oracle.
-- **Antigravity.** `agy` has no server mode but bootstraps its local HTTPS server when started
-  under a pseudo-terminal (`script -q /dev/null agy`), verified 2026-09-03 with real numbers.
-  The daemon warms its owned `agy` at startup for local quota summaries via the packaged
-  macOS native reader. Gemini CLI discovery and polling
-  are retired; legacy configuration returns UNKNOWN with migration guidance.
+- **Antigravity.** `agy usage` under the account's home, one short process per read. Headroom keeps
+  no `agy` running and never asks the native engine to read Antigravity. Gemini CLI discovery and
+  polling are retired; legacy configuration returns UNKNOWN with migration guidance.
 - **Local pools.** `kind = "local"` principals with `base_url`, optional `wake` command that Headroom
   reports and never runs. State `UP | BUSY | DOWN`, model id, vLLM queue depth.
 - **Registry.** `~/.headroom/accounts.toml`, auto-discovered from `~/.claude*`, `~/.codex*`,
@@ -97,9 +95,8 @@ edit only that line in place. Status renders a parked principal as
 
 For each additional Antigravity login, give its account a unique `name` and set
 `home` to the directory used as `HOME` when logging in with `agy`. A leading `~`
-expands to your home directory. Headroom reads these accounts with `agy usage`.
-Antigravity accounts without `home` use the warm reader when available, with
-`agy usage` as a fallback during daemon polling.
+expands to your home directory. Accounts without `home` use your own home directory.
+Headroom reads every Antigravity account with `agy usage`.
 
 **Second-HOME setup on macOS.** To prevent password dialogs after a restart,
 replace `<home>` with the absolute path of the dedicated second HOME and run

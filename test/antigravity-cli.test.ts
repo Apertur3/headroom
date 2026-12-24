@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { beforeEach, expect, it, vi } from "vitest";
-import { observeAgyUsage, parseAgyUsageOutput } from "../src/adapters/antigravity-cli.js";
+import { observeAgyUsage, parseAgyUsageOutput, resolveAgyBinary } from "../src/adapters/antigravity-cli.js";
 import { antigravityLaneObservations, classifyAntigravityLanes } from "../src/antigravity-lanes.js";
 import { pollAccounts } from "../src/collector.js";
 import { runNativeEngine } from "../src/engine/native/run.js";
@@ -50,14 +51,12 @@ it("ignores unknown lines and leaves an omitted lane missing", () => {
   expect(result.lanes[1]).toMatchObject({ meter: "gemini", minutes: 10_080, state: "missing" });
 });
 
-it("uses the CLI for the named home and falls back once for an empty native read", async () => {
+it("reads every account with agy usage, under its own or the real home, and never through the native engine", async () => {
   vi.mocked(readAccounts).mockResolvedValue([namedAccount, defaultAccount]);
-  vi.mocked(runNativeEngine).mockResolvedValue([]);
   const agyUsageRunner = vi.fn(async () => ({ stdout: available, stderr: "" }));
-  const result = await pollAccounts(undefined, { nativeEngineAvailable: true, daemonOwnsAntigravity: true, agyUsageRunner });
+  const result = await pollAccounts(undefined, { nativeEngineAvailable: true, agyUsageRunner });
 
-  expect(runNativeEngine).toHaveBeenCalledTimes(2);
-  for (const [, accounts] of vi.mocked(runNativeEngine).mock.calls) expect(accounts).toEqual([defaultAccount]);
+  expect(runNativeEngine).not.toHaveBeenCalled();
   expect(agyUsageRunner).toHaveBeenCalledTimes(2);
   for (const HOME of [namedAccount.home, homedir()]) {
     expect(agyUsageRunner).toHaveBeenCalledWith(expect.any(String), ["usage"], expect.objectContaining({
@@ -69,14 +68,6 @@ it("uses the CLI for the named home and falls back once for an empty native read
     "antigravity:gemini", "antigravity:claude-gpt", "antigravity-2:gemini", "antigravity-2:claude-gpt",
   ]));
   expect(result.observations.every((row) => row.source === "native:agy-usage")).toBe(true);
-});
-
-it("keeps the no-daemon default path without trying agy usage", async () => {
-  vi.mocked(readAccounts).mockResolvedValue([defaultAccount]);
-  const agyUsageRunner = vi.fn();
-  const result = await pollAccounts(undefined, { noDaemon: true, agyUsageRunner });
-  expect(agyUsageRunner).not.toHaveBeenCalled();
-  expect(result.observations[0].reason).toContain("no daemon");
 });
 
 const guarded = { ...namedAccount, unlock_keychain: true };
@@ -111,4 +102,17 @@ it.each([
   await observeAgyUsage(account, run, platform);
   expect(run).toHaveBeenCalledTimes(1);
   expect(run).toHaveBeenCalledWith(expect.any(String), ["usage"], expect.anything());
+});
+
+it("uses registry agy_path before the service-safe local and PATH candidates", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headroom-agy-"));
+  try {
+    const local = join(root, ".local", "bin");
+    await writeFile(join(root, "registry-agy"), "", { mode: 0o700 });
+    await mkdir(local, { recursive: true });
+    await writeFile(join(local, "agy"), "", { mode: 0o700 });
+    await chmod(join(local, "agy"), 0o700);
+    expect(resolveAgyBinary(join(root, "registry-agy"), root, "/missing", "darwin")).toBe(join(root, "registry-agy"));
+    expect(resolveAgyBinary(undefined, root, "/missing", "darwin")).toBe(join(local, "agy"));
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

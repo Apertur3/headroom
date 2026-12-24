@@ -29,11 +29,10 @@ current output has one.
 
 ## Additive model catalog facts
 
-Contract remains **1.0**. Local Antigravity observations can carry
-`metadata.model_catalog`, an array of `{ id: string, name: string }` from the
-same native status read. Missing or empty metadata is not an authoritative
-empty catalog. Only complete quota reads with a complete list update
-`known_models`; incomplete readings keep their existing quota semantics.
+Contract remains **1.0**. `metadata.model_catalog`, an array of
+`{ id: string, name: string }`, stays an optional field. Antigravity observations
+stored by earlier versions can carry it; current versions no longer write it,
+because `agy usage` prints no model list.
 Model events can additionally carry `metadata.vendor` (for example,
 `"antigravity"`), so notification wording does not depend on the account name.
 Existing fields, `observe` quota rows and `--shape` output are unchanged.

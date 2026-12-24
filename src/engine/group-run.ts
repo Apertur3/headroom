@@ -36,7 +36,6 @@ interface ProcessSignatureValue { command: string; startedAt: string }
 
 interface EngineGroup {
   pid: number;
-  spawnedAtMs: number;
   /** `ps` command and start time, read right after spawn while the child was unreaped. */
   identity?: ProcessSignatureValue;
   identityRead: Promise<void>;
@@ -186,21 +185,6 @@ export function liveEngineGroupCount(): number { return liveGroups.size + draini
 /** Leader pids of engine groups whose leader has not been reaped yet. */
 export function liveEngineGroupPids(): number[] { return [...liveGroups.keys()]; }
 
-/** Unreaped engine leaders with their age, for the age watchdog. */
-export function liveEngineGroups(): Array<{ pid: number; ageMs: number; command?: string }> {
-  const now = Date.now();
-  return [...liveGroups.values()].map((group) => ({ pid: group.pid, ageMs: now - group.spawnedAtMs, command: group.identity?.command }));
-}
-
-/** Terminates one tracked engine group by leader pid. False when that pid is
- * not a tracked, unreaped engine leader (nothing is signalled then), or when
- * its identity no longer matched. */
-export async function terminateEngineGroup(pid: number, graceMs = ENGINE_KILL_GRACE_MS): Promise<boolean> {
-  const group = liveGroups.get(pid);
-  if (!group) return false;
-  return (await reap(group, graceMs)) === "gone";
-}
-
 /** Refuses every new engine start in this process (daemon shutdown). */
 export function refuseEngineStarts(): void { startsRefused = true; }
 /** Re-allows engine starts (a daemon starting in this process). */
@@ -315,7 +299,7 @@ export function runInGroup(command: string, args: string[], options: GroupRunOpt
     const pid = child.pid;
     let group: EngineGroup | undefined;
     if (typeof pid === "number") {
-      const tracked: EngineGroup = { pid, spawnedAtMs: Date.now(), exited: false, identityRead: Promise.resolve() };
+      const tracked: EngineGroup = { pid, exited: false, identityRead: Promise.resolve() };
       // Recorded only while the child is still unreaped, so it is the engine's own.
       tracked.identityRead = seams.lookup(pid).then((identity) => { if (!tracked.exited && identity) tracked.identity = identity; }, () => undefined);
       group = tracked;
