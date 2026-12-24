@@ -1,25 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile, chmod, lstat } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, chmod, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { main, COMMAND_HELP } from "../src/cli.js";
+import { captureOutput, useTemporary, withHeadroomHome } from "./helpers/common.js";
 
-const temporary: string[] = [];
-afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
-
-async function withHeadroomHome<T>(home: string, run: () => Promise<T>): Promise<T> {
-  const previous = process.env.HEADROOM_HOME;
-  process.env.HEADROOM_HOME = home;
-  try { return await run(); }
-  finally { if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous; }
-}
-
-function captureOutput(): { stdout: string[]; stderr: string[]; restore: () => void } {
-  const stdout: string[] = []; const stderr: string[] = [];
-  const logSpy = vi.spyOn(console, "log").mockImplementation((line: string) => { stdout.push(String(line)); });
-  const errorSpy = vi.spyOn(console, "error").mockImplementation((line: string) => { stderr.push(String(line)); });
-  return { stdout, stderr, restore: () => { logSpy.mockRestore(); errorSpy.mockRestore(); } };
-}
+const temporary = useTemporary();
 
 /** Synthetic assistant transcript line: hand written to match the shape
  * usage-events.ts's parser accepts, never a capture of a real transcript. */

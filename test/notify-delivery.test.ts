@@ -1,14 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { MAX_ATTEMPTS, deliverNotifications, formatLedger, parseNotifyConfig, type CommandRunner, type NotifyConfig, type NotifyOptions } from "../src/notify.js";
 import { formatClockTime } from "../src/resets.js";
 import { HeadroomStore } from "../src/store.js";
 import type { Observation } from "../src/types.js";
+import { fiveHour, useTemporary, weekly } from "./helpers/common.js";
 
-const temporary: string[] = [];
-afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+const temporary = useTemporary();
 
 const TOKEN = "9876543:AA-not-a-real-token";
 const CONFIG = `
@@ -57,24 +57,6 @@ async function openStore(prefix: string): Promise<HeadroomStore> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   temporary.push(root);
   return HeadroomStore.open(join(root, ".headroom"));
-}
-
-function weekly(used: number, fetchedAt: string, resetsAt: string, meterId = "claude-main:all"): Observation {
-  return {
-    principal_id: "claude-main", meter_id: meterId, window: { kind: "fixed", minutes: 10_080, enforcement: "hard" },
-    quantity: { used, limit: 100, remaining: 100 - used, unit: "percent" }, resets_at: resetsAt,
-    observed_at: fetchedAt, fetched_at: fetchedAt, source: "fixture", truth: "official", freshness: "fresh",
-    confidence: 1, adapter_version: "fixture", upstream_schema_version: "fixture",
-  };
-}
-
-function fiveHour(used: number, fetchedAt: string, resetsAt: string, meterId = "claude-main:all"): Observation {
-  return {
-    principal_id: "claude-main", meter_id: meterId, window: { kind: "rolling", minutes: 300, enforcement: "hard" },
-    quantity: { used, limit: 100, remaining: 100 - used, unit: "percent" }, resets_at: resetsAt,
-    observed_at: fetchedAt, fetched_at: fetchedAt, source: "fixture", truth: "official", freshness: "fresh",
-    confidence: 1, adapter_version: "fixture", upstream_schema_version: "fixture",
-  };
 }
 
 function failed(at: string): Observation {
