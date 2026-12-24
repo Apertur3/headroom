@@ -1704,16 +1704,16 @@ export class HeadroomStore {
             AND (retired.fetched_at, retired.id) >= (current.fetched_at, current.id)
         )
         -- A transport/auth failure has no vendor window. It replaces an older
-        -- successful read for the whole meter; an older failure must not add a
-        -- spurious '-' window beside a newer vendor response. This supersession
-        -- is scoped to the SAME window as the failure (a failed 5h window must
+        -- successful read for the whole meter; an older failure (or empty stale
+        -- placeholder) must not add a '-' window beside a newer response. This
+        -- supersession is scoped to the SAME window as the failure (a failed 5h window must
         -- not be hidden by a fresh weekly one, and vice versa) unless the
         -- failure itself is windowless, in which case it represents the whole
         -- meter and is superseded by any newer reading regardless of window.
         AND NOT EXISTS (
           SELECT 1 FROM observations AS peer
           WHERE peer.meter_id = current.meter_id
-            AND (peer.freshness = 'failed') = (current.freshness <> 'failed')
+            AND (peer.freshness = 'failed') = (current.freshness <> 'failed' AND NOT (current.freshness = 'stale' AND COALESCE(current.window_json, 'null') = 'null' AND COALESCE(current.quantity_json, 'null') = 'null'))
             AND (
               current.window_json IS NULL OR current.window_json = 'null' OR peer.window_json IS NULL OR peer.window_json = 'null'
               OR COALESCE(CAST(json_extract(peer.window_json, '$.minutes') AS TEXT), 'none') = COALESCE(CAST(json_extract(current.window_json, '$.minutes') AS TEXT), 'none')
