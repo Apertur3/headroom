@@ -165,19 +165,26 @@ function expiringCreditSegments(rows: Observation[], now: Date): string[] {
   });
 }
 
-/** HARVEST MAX (see harvest-max.ts), or a week that just got a free reset. Accounts are listed
+/** Meters in HARVEST MAX (see harvest-max.ts), with its text. One whose shorter window is at
+ * FREEZE is left out: there is nothing to run on it now. */
+function harvestMaxMeters(rows: Observation[], accounts: AgentLineAccount[], policy: Policy, now: Date): Map<string, string> {
+  const frozen = new Set(accounts.filter((account) => account.state === "FREEZE").map((account) => account.meter));
+  return new Map(rows.filter((item) => isCandidate(item) && item.freshness === "fresh" && !frozen.has(sanitizeName(item.meter_id)))
+    .flatMap((item) => { const text = harvestMax(item, reserveFor(policy.reserve, item.meter_id), now); return text ? [[sanitizeName(item.meter_id), text] as const] : []; }));
+}
+
+/** HARVEST MAX, or a week that just got a free reset. Accounts are listed
  * most constrained first, so these are the ones the length cap would drop; they lead the line
  * instead, soonest reset first. */
-function spareWeekSegments(rows: Observation[], policy: Policy, freeResets: (meters: string[]) => string[], now: Date): string[] {
+function spareWeekSegments(rows: Observation[], maxMeters: ReadonlyMap<string, string>, policy: Policy, freeResets: (meters: string[]) => string[], now: Date): string[] {
   const weeks = rows.filter((item) => isCandidate(item) && item.freshness === "fresh" && item.quantity?.unit === "percent" && item.window?.minutes === 10_080 && Date.parse(item.resets_at ?? "") > now.getTime());
   const freeResetMeters = new Set(weeks.length ? freeResets([...new Set(weeks.map((item) => item.meter_id))]) : []);
   return weeks.sort((a, b) => Date.parse(a.resets_at!) - Date.parse(b.resets_at!)).flatMap((item) => {
     const name = sanitizeName(item.meter_id.replace(/:(?:all|main)$/, ""));
-    const reserve = reserveFor(policy.reserve, item.meter_id);
-    const max = harvestMax(item, reserve, now);
+    const max = maxMeters.get(sanitizeName(item.meter_id));
     if (max) return [`HARVEST MAX ${name}: ${max}`];
     const left = 100 - item.quantity!.used;
-    return freeResetMeters.has(item.meter_id) && left - reserve >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
+    return freeResetMeters.has(item.meter_id) && left - reserveFor(policy.reserve, item.meter_id) >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
   });
 }
 
@@ -229,7 +236,12 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], [...spareWeekSegments([...byPrincipal.values()].flat(), policy, freeResets, now), ...expiringCreditSegments([...byPrincipal.values()].flat(), now)]), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  const rows = [...byPrincipal.values()].flat();
+  const maxMeters = harvestMaxMeters(rows, accounts, policy, now);
+  // A HARVEST MAX meter is named once: its short window's CONSERVE next to it would say the opposite.
+  const listed = accounts.filter((account) => !maxMeters.has(account.meter ?? ""));
+  const lead = [...spareWeekSegments(rows, maxMeters, policy, freeResets, now), ...expiringCreditSegments(rows, now)];
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(listed, [...marks, ...unconfirmed.map((item) => item.text)], lead), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

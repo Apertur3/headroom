@@ -54,6 +54,10 @@ describe("buildAgentLine", () => {
     const full = line([...busy, spare]);
     expect(full).toMatch(/^\[Headroom\] HARVEST MAX antigravity-2:gemini: 97% of the week unused, lost in 1h 36m · /);
     expect(full.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    // Its fast 5h window would read CONSERVE beside it; the meter is named once. A full 5h window leaves nothing to run.
+    const fiveHour = (used: number) => reading("antigravity-2", "gemini", 300, used, { resets_at: new Date(NOW.getTime() + 163 * 60_000).toISOString(), burn_percent_per_hour: 27 });
+    expect(line([spare, fiveHour(31)])).toBe("[Headroom] HARVEST MAX antigravity-2:gemini: 97% of the week unused, lost in 1h 36m" + names.map((name) => ` · ${name} UNKNOWN (no reading)`).sort().join(""));
+    expect(line([spare, fiveHour(97)])).toMatch(/^\[Headroom\] antigravity-2:gemini 5h 97% used \(\+27%\/h\) FREEZE/);
     // Nearly used up, stale, or days away: nothing to say.
     for (const row of [{ ...spare, quantity: { used: 80, limit: 100, remaining: 20, unit: "percent" } }, { ...spare, freshness: "stale" }, reading("antigravity-2", "gemini", 10_080, 3)] as Observation[])
       expect(line([...busy, row])).not.toMatch(/of the week/);
