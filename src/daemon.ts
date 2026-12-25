@@ -3,27 +3,25 @@ import { chmod, lstat, stat, unlink, readFile, writeFile } from "node:fs/promise
 import { createHmac, randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
-import { readPolicy, readRouting } from "./config.js";
-import { readDashboardStore } from "./dashboard-data.js";
+import { readPolicy } from "./config.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
 import { pollAccounts, withBackoffReasons, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
 import { allowEngineStarts, refuseEngineStarts, setEngineSignalCleanup, terminateEngineGroups } from "./engine/group-run.js";
 import { appendDaemonLog } from "./logs.js";
-import { canonicalizeHomeForPipe, executablePath, headroomHome, joinForPlatform } from "./paths.js";
-import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision, type Policy } from "./policy.js";
-import { parseCreditExpiry, withCreditsLapsed } from "./credits.js";
-import { withPaceInfo, withStatusInfo } from "./pace.js";
+import { canonicalizeHomeForPipe, headroomHome, joinForPlatform } from "./paths.js";
+import type { Policy } from "./policy.js";
+import { withCreditsLapsed } from "./credits.js";
+import { withStatusInfo } from "./pace.js";
 import { buildAgentLine, writeAgentLine } from "./agent-line.js"; import { experimentMarks } from "./experiment-watch.js";
-import { admitCanCost, fillFor, gateFor, planFor, rateLines, type GateOutcome, type RateLine } from "./orchestrator-reads.js";
-import { windowNeedMinutes, type GateNeed } from "./pacing.js";
 import { deliverNotifications, readNotifyConfig } from "./notify.js";
 import { checkModelAvailability } from "./model-catalog.js";
 import { fireDueTimers, DELIVERY_TIMEOUT_MS } from "./heartbeat.js";
 import { accountsPath, readAccounts } from "./registry.js";
-import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Observation, type ProviderAccount } from "./types.js";
+import { isAccountEnabled, isLocalAccount, type Account, type Observation, type ProviderAccount } from "./types.js";
 import { safeHeadroomDirectory, HeadroomStore } from "./store.js";
 import { PROXY_UNSUPPORTED_NOTICE, applyProxyPolicy, safeError } from "./security.js";
 import { headroomVersion } from "./version.js";
+import { auditSubjectFor, dispatchDaemonRpc, type DaemonRpcContext } from "./daemon-rpc.js";
 
 type Json = Record<string, unknown>;
 export type Poller = (principal?: string, options?: PollOptions) => Promise<PollResult>;
@@ -223,15 +221,6 @@ function safeTimingEqual(a: string, b: string): boolean {
 
 function rpcResult(id: unknown, result: unknown): Json { return { jsonrpc: "2.0", id: id ?? null, result }; }
 function rpcError(id: unknown, code: number, message: string): Json { return { jsonrpc: "2.0", id: id ?? null, error: { code, message } }; }
-function parseResetWindows(value: unknown): Array<Pick<Observation, "meter_id" | "window" | "resets_at">> {
-  const candidates = Array.isArray(value) ? value : [];
-  return candidates.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const candidate = item as { meter_id?: unknown; minutes?: unknown; resets_at?: unknown };
-    if (typeof candidate.meter_id !== "string" || (typeof candidate.minutes !== "number" && candidate.minutes !== null)) return [];
-    return [{ meter_id: candidate.meter_id, window: candidate.minutes === null ? null : { kind: "rolling" as const, minutes: candidate.minutes, enforcement: "hard" as const }, resets_at: typeof candidate.resets_at === "string" ? candidate.resets_at : null }];
-  });
-}
 
 function callerFrom(params: Json): string {
   const caller = params._caller;
@@ -307,6 +296,7 @@ export class HeadroomDaemon {
    * update while the listener is in `stopping`; this proxy still refuses every
    * method once close begins, but does not cancel work stop() is awaiting. */
   private readonly drainingStore: HeadroomStore;
+  private readonly rpcContext: DaemonRpcContext;
   /** The package version this process started as, read once in start(). An in-place `npm i -g`
    * replaces package.json under a running daemon; reading it lazily at the first health request
    * would report the new version and hide that this process still runs the old code. */
@@ -333,6 +323,21 @@ export class HeadroomDaemon {
     });
     this.guardedStore = guarded(() => this.assertStoreUsable());
     this.drainingStore = guarded(() => this.assertStoreOpen());
+    const daemon = this;
+    this.rpcContext = {
+      get store(): HeadroomStore { return daemon.store; },
+      get accounts(): Account[] { return daemon.accounts; },
+      currentAccounts: () => this.currentAccounts(),
+      poll: (principal, forced) => this.poll(principal, forced),
+      servedStatus: (policy, now) => this.servedStatus(policy, now),
+      auditQuietly: (caller, method, subject, outcome) => this.auditQuietly(caller, method, subject, outcome),
+      health: () => {
+        const state = this.stopping ? "stopping" : "running";
+        // Lets install-service tell a daemon an older install started (after an in-place upgrade) from a current one.
+        const build = (version: string) => ({ state, socket: this.path, version, in_flight: this.inFlight.size, backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })) });
+        return this.startedVersion !== undefined ? build(this.startedVersion) : headroomVersion().then(build);
+      },
+    };
   }
 
   private canUseStore(): boolean { return !this.stopping && this.storeOpen; }
@@ -457,20 +462,6 @@ export class HeadroomDaemon {
     if (this.timerFiringInFlight) pending.push(this.timerFiringInFlight);
     if (!pending.length) return;
     await boundedWait(pending, STOP_DRAIN_TIMEOUT_MS);
-  }
-
-  /** Build a capacity decision from the current SQLite snapshot. The caller
-   * may invoke this inside HeadroomStore.admitAndStartLeases, where its lease
-   * reads and the following reservation are protected by one write lock. */
-  private canDecision(meters: string[], accounts: Account[], localPreference: "fallback" | "prefer" | "never", policy: Policy, allowUnknown: boolean, owner: string, now: Date, includeOwnerReservations = false): CanDecision {
-    const blocked = meters.map((meter) => this.store.dispatchBlockForMeter(meter, now) ?? this.store.dispatchBlockForPrincipal(meter.split(":")[0])).find(Boolean);
-    if (blocked) return { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-    const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
-    const allMeters = [...new Set([...meters, ...localMeters])];
-    const rows = new Map(allMeters.map((meter) => [meter, this.store.latestPerWindow(meter)]));
-    const burn = this.store.burnRateFor([...rows.values()].flat(), now);
-    const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-    return canRouteWithLeases(meters, localMeters, enriched, localPreference, policy, allowUnknown, this.store.leases(undefined, true, now), owner, now, includeOwnerReservations);
   }
 
   private async prepareSocket(): Promise<void> {
@@ -700,324 +691,14 @@ export class HeadroomDaemon {
     }
     if (this.stopping && request.method !== "health") return finish(rpcError(request.id, -32000, "Headroom daemon is stopping"));
     try {
-      let result: unknown;
-      switch (request.method) {
-        case "dashboard": {
-          const policy = await readPolicy();
-          const now = new Date();
-          const rows = this.store.latestPerWindow().filter((item) => this.accounts.some((account) => account.name === item.principal_id && isAccountEnabled(account)));
-          result = readDashboardStore(this.store, now, rows, policy); break;
-        }
-        case "status": {
-          await this.poll(undefined, false);
-          // The daemon's "status" RPC result stays the plain Observation[]
-          // array it has always been -- the 1.x JSON contract forbids ever
-          // turning it into an object -- so `disabled_principals` is derived
-          // by the CLI/MCP layers from the registry instead of returned here.
-          result = this.servedStatus(await readPolicy(), new Date());
-          break;
-        }
-        case "plan_downgrades": {
-          result = this.store.planDowngrades(this.accounts.map((account) => account.name));
-          break;
-        }
-        case "history": {
-          const meter = typeof params.meter === "string" ? params.meter : "";
-          const since = typeof params.since === "string" ? params.since : new Date(Date.now() - 86_400_000).toISOString();
-          if (!meter) return reject(-32602, "meter is required");
-          // Unlike can/gate/plan/fill/lease_start/rate, history cannot create
-          // capacity for a disabled principal -- it only reads what was
-          // already stored -- so it stays readable regardless of enabled.
-          result = this.store.history(meter, since); break;
-        }
-        case "events": {
-          const since = typeof params.since === "string" ? params.since : new Date(Date.now() - 86_400_000).toISOString();
-          result = this.store.events(since); break;
-        }
-        case "models": {
-          const principal = typeof params.principal === "string" ? params.principal : undefined;
-          result = this.store.knownModels(principal); break;
-        }
-        case "can": {
-          const action = typeof params.action_class === "string" ? params.action_class : "";
-          if (typeof params.owner !== "string" || !params.owner.trim()) return reject(-32602, "owner is required");
-          const routing = await readRouting();
-          if (!routing.present) return reject(-32602, "No routing.toml configured; create ~/.headroom/routing.toml with a [consumes] section");
-          const meters = routing.consumes[action];
-          if (!meters) return reject(-32602, `Unknown action class: ${action || "(missing)"}`, action || null);
-          const accounts = await this.currentAccounts();
-          const unknownMeters = unknownMeterPrincipals(meters, new Set(accounts.map((item) => item.name)));
-          if (unknownMeters.length) return reject(-32602, `Routing action class ${action} names unknown meter(s): ${unknownMeters.join(", ")}`, action);
-          const disabledMeter = meters.find((meter) => disabledPrincipalForMeter(accounts, meter) !== undefined);
-          if (disabledMeter) {
-            const reason = disabledPrincipalReason(disabledPrincipalForMeter(accounts, disabledMeter)!);
-            result = { allowed: false, meter: disabledMeter, state: "UNKNOWN", reason, meters: meters.map((meter) => ({ meter, state: "UNKNOWN", reason })) } satisfies CanDecision;
-            break;
-          }
-          await this.poll(undefined, false);
-          const policy = await readPolicy();
-          const now = new Date();
-          result = this.canDecision(meters, accounts, routing.local_preference, policy, params.allow_unknown === true, params.owner, now);
-          break;
-        }
-        case "can_lease": {
-          const action = typeof params.action_class === "string" ? params.action_class : "";
-          const owner = typeof params.owner === "string" ? params.owner.trim() : "";
-          const expected = typeof params.expected_percent === "number" ? params.expected_percent : null;
-          const ttl = typeof params.ttl_ms === "number" ? params.ttl_ms : 30 * 60_000;
-          if (!owner) return reject(-32602, "owner is required");
-          if (expected === null || !Number.isFinite(expected) || expected < 0 || expected > 100) return reject(-32602, "expected_percent must be 0 through 100");
-          const routing = await readRouting();
-          if (!routing.present) return reject(-32602, "No routing.toml configured; create ~/.headroom/routing.toml with a [consumes] section");
-          const meters = routing.consumes[action];
-          if (!meters) return reject(-32602, `Unknown action class: ${action || "(missing)"}`, action || null);
-          const accounts = await this.currentAccounts();
-          const unknownMeters = unknownMeterPrincipals(meters, new Set(accounts.map((item) => item.name)));
-          if (unknownMeters.length) return reject(-32602, `Routing action class ${action} names unknown meter(s): ${unknownMeters.join(", ")}`, action);
-          const disabledMeter = meters.find((meter) => disabledPrincipalForMeter(accounts, meter) !== undefined);
-          if (disabledMeter) {
-            const reason = disabledPrincipalReason(disabledPrincipalForMeter(accounts, disabledMeter)!);
-            result = { decision: { allowed: false, meter: disabledMeter, state: "UNKNOWN", reason, meters: meters.map((meter) => ({ meter, state: "UNKNOWN", reason })) }, leases: [] };
-            break;
-          }
-          // Refreshes may happen before the transaction; the transaction is
-          // deliberately only the local decision plus lease write, never a
-          // credential-backed network request.
-          await this.poll(undefined, false);
-          const policy = await readPolicy();
-          const now = new Date();
-          const admitted = this.store.admitAndStartLeases(() => {
-            const raw = this.canDecision(meters, accounts, routing.local_preference, policy, params.allow_unknown === true, owner, now, true);
-            const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
-            return admitCanCost(this.store, raw, localMeters.includes(raw.meter) ? [raw.meter] : meters, policy, expected, now);
-          }, owner, (admittedDecision) => {
-            const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
-            return localMeters.includes(admittedDecision.meter) ? [admittedDecision.meter] : meters;
-          }, expected, ttl, `can:${action}`, now, action);
-          result = { decision: admitted.decision, leases: admitted.leases };
-          break;
-        }
-        case "lease_start": {
-          const owner = typeof params.owner === "string" ? params.owner : "";
-          const meter = typeof params.meter_id === "string" ? params.meter_id : "";
-          const expected = typeof params.expected_percent === "number" ? params.expected_percent : null;
-          const ttl = typeof params.ttl_ms === "number" ? params.ttl_ms : 30 * 60_000;
-          const actionClass = typeof params.action_class === "string" && params.action_class.trim() ? params.action_class.trim() : null;
-          const disabled = disabledPrincipalForMeter(await this.currentAccounts(), meter);
-          if (disabled) return reject(-32000, disabledPrincipalReason(disabled), meter);
-          result = this.store.startLease(owner, meter, expected, ttl, typeof params.note === "string" ? params.note : null, new Date(), actionClass); break;
-        }
-        case "lease_end": {
-          if (typeof params.id !== "string") return reject(-32602, "lease id is required");
-          if (typeof params.owner !== "string" || !params.owner.trim()) return reject(-32602, "owner is required");
-          result = this.store.endLease(params.id, params.owner, params.force === true);
-          if (params.force === true && (result as { owner: string }).owner !== params.owner) {
-            const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim().slice(0, 200) : "(no reason given)";
-            this.auditQuietly(caller, "lease_force_end", `${params.owner}->${(result as { owner: string }).owner}:${params.id} reason=${reason}`, "ok");
-          }
-          break;
-        }
-        case "leases": result = this.store.leases(undefined, true); break;
-        case "heartbeat_beat": {
-          const owner = typeof params.owner === "string" ? params.owner : "";
-          const intervalMs = typeof params.interval_ms === "number" ? params.interval_ms : Number.NaN;
-          if (!owner.trim()) return reject(-32602, "owner is required");
-          if (!Number.isFinite(intervalMs) || intervalMs <= 0) return reject(-32602, "interval_ms must be positive", owner);
-          const resumeSentence = params.resume_sentence === null ? null : typeof params.resume_sentence === "string" ? params.resume_sentence : undefined;
-          result = this.store.heartbeatBeat(owner, intervalMs, resumeSentence, new Date()); break;
-        }
-        case "heartbeat_stop": {
-          const owner = typeof params.owner === "string" ? params.owner : "";
-          if (!owner.trim()) return reject(-32602, "owner is required");
-          result = { stopped: this.store.heartbeatStop(owner) }; break;
-        }
-        case "heartbeats": result = this.store.heartbeats(); break;
-        case "timer_set": {
-          const owner = typeof params.owner === "string" ? params.owner : "";
-          const timerName = typeof params.name === "string" ? params.name : "";
-          const at = typeof params.at === "string" ? params.at : "";
-          const action = typeof params.action === "string" ? params.action : "";
-          const ifMissed = params.if_missed === "drop" ? "drop" : "notify";
-          if (!owner.trim() || !timerName.trim()) return reject(-32602, "owner and name are required");
-          if (!action.trim()) return reject(-32602, "action is required", `${owner}:${timerName}`);
-          if (!Number.isFinite(Date.parse(at))) return reject(-32602, "at must be a valid ISO instant", `${owner}:${timerName}`);
-          result = this.store.setTimer(owner, timerName, at, action, ifMissed, new Date()); break;
-        }
-        case "timer_list": {
-          const owner = typeof params.owner === "string" && params.owner.trim() ? params.owner.trim() : undefined;
-          result = this.store.timers(owner); break;
-        }
-        case "timer_clear": {
-          const owner = typeof params.owner === "string" ? params.owner : "";
-          const timerName = typeof params.name === "string" ? params.name : "";
-          if (!owner.trim() || !timerName.trim()) return reject(-32602, "owner and name are required");
-          result = { cleared: this.store.clearTimer(owner, timerName) }; break;
-        }
-        case "refresh": {
-          const principal = typeof params.principal === "string" ? params.principal : undefined;
-          result = await this.poll(principal, true); break;
-        }
-        case "reset_seen": {
-          result = Object.fromEntries(this.store.resetSeenFor(parseResetWindows(params.windows))); break;
-        }
-        case "free_reset_used": {
-          result = Object.fromEntries(this.store.freeResetUsedFor(parseResetWindows(params.windows))); break;
-        }
-        case "cost": {
-          const actionClass = typeof params.action_class === "string" && params.action_class.trim() ? params.action_class.trim() : undefined;
-          result = this.store.learnedCost(actionClass); break;
-        }
-        case "rate": {
-          const meter = typeof params.meter === "string" ? params.meter : undefined;
-          const minutes = typeof params.minutes === "number" && params.minutes > 0 ? params.minutes : 30;
-          const owner = typeof params.owner === "string" && params.owner.trim() ? params.owner.trim() : undefined;
-          const accounts = await this.currentAccounts();
-          const disabled = meter ? disabledPrincipalForMeter(accounts, meter) : undefined;
-          if (disabled) {
-            // Same documented bare RateLine[] array `rate` always returns
-            // (docs/json-contract.md) -- a synthetic UNKNOWN line, not a
-            // JSON-RPC error -- so the daemon, CLI, and direct paths agree.
-            result = [{ meter: meter!, window_minutes: null, used_percent: null, burn_percent_per_hour: null, empty_in_seconds: null, resets_at: null, reason: disabledPrincipalReason(disabled) }] satisfies RateLine[];
-            break;
-          }
-          result = rateLines(this.store, meter, minutes, new Date(), owner, typeof params.need === "string" ? params.need : undefined, {
-            enabledPrincipalIds: meter ? undefined : new Set(accounts.filter(isAccountEnabled).map((account) => account.name)),
-          }); break;
-        }
-        case "spend": {
-          const meter = typeof params.meter === "string" && params.meter.trim() ? params.meter.trim() : undefined;
-          const owner = typeof params.owner === "string" && params.owner.trim() ? params.owner.trim() : undefined;
-          const sinceValue = typeof params.since === "string" && params.since.trim() ? params.since.trim() : new Date(Date.now() - 86_400_000).toISOString();
-          result = this.store.spendByOwner({ meter, owner, since: sinceValue }); break;
-        }
-        case "credits": {
-          const enabledPrincipalIds = new Set((await this.currentAccounts()).filter(isAccountEnabled).map((account) => account.name));
-          result = this.store.credits(new Date()).filter((item) => enabledPrincipalIds.has(item.meter.split(":", 1)[0])); break;
-        }
-        case "credits_set": {
-          const principal = typeof params.principal === "string" ? params.principal.trim() : "";
-          const available = params.available;
-          if (!principal) return reject(-32602, "principal is required");
-          if (!Number.isFinite(available) || typeof available !== "number" || available < 0 || !Number.isInteger(available)) return reject(-32602, "available must be a non-negative whole number", principal);
-          if (typeof params.expires !== "string") return reject(-32602, "expires is required", principal);
-          const account = (await this.currentAccounts()).find((item) => item.name === principal);
-          if (!account) return reject(-32602, `unknown principal: ${principal}`, principal);
-          if (!isAccountEnabled(account)) return reject(-32602, disabledPrincipalReason(account.name), principal);
-          let expires: string;
-          try { expires = parseCreditExpiry(params.expires); }
-          catch (error) { return reject(-32602, error instanceof Error ? error.message : "invalid expiry", principal); }
-          this.store.recordManualCredits(principal, available, expires);
-          // Audited once, by the common `ok` audit after the switch (it
-          // already reads params.principal for the subject) -- a case-local
-          // audit here would double the row for this RPC only.
-          result = this.store.credits().find((item) => item.meter === `${principal}:credits`)!;
-          break;
-        }
-        case "credits_clear": {
-          const principal = typeof params.principal === "string" ? params.principal.trim() : "";
-          if (!principal) return reject(-32602, "principal is required");
-          const account = (await this.currentAccounts()).find((item) => item.name === principal);
-          if (!account) return reject(-32602, `unknown principal: ${principal}`, principal);
-          if (!isAccountEnabled(account)) return reject(-32602, disabledPrincipalReason(account.name), principal);
-          this.store.clearManualCredits(principal);
-          // See credits_set above: the common `ok` audit below covers this too.
-          result = this.store.credits().find((item) => item.meter === `${principal}:credits`)!;
-          break;
-        }
-        case "plan": {
-          const meter = typeof params.meter === "string" ? params.meter : "";
-          if (!meter) return reject(-32602, "meter is required");
-          if (params.target_points !== undefined && (typeof params.target_points !== "number" || !Number.isFinite(params.target_points) || params.target_points < 0)) return reject(-32602, "target_points must be a non-negative number", meter);
-          const disabled = disabledPrincipalForMeter(await this.currentAccounts(), meter);
-          if (disabled) {
-            // Same documented { meter, error, notices } failure shape `plan`
-            // always returns (docs/json-contract.md), not a JSON-RPC error,
-            // so the daemon, CLI, and direct paths agree.
-            result = { meter, error: disabledPrincipalReason(disabled), notices: [] };
-            break;
-          }
-          const policy = await readPolicy();
-          const reserve = typeof params.reserve_percent === "number" ? params.reserve_percent : policy.freeze_reserve_pct;
-          result = planFor(this.store, meter, reserve, new Date(), policy.staleness_minutes, policy.reserve, typeof params.need === "string" ? params.need : undefined, typeof params.target_points === "number" ? params.target_points : undefined, policy.reserve_meta, policy.policy_mtime); break;
-        }
-        case "gate": {
-          const meter: string | string[] | undefined = typeof params.meter === "string" ? params.meter
-            : Array.isArray(params.meter) ? params.meter.filter((item): item is string => typeof item === "string")
-            : undefined;
-          const rawNeeds = Array.isArray(params.needs) ? params.needs : [];
-          const needs: GateNeed[] = rawNeeds.flatMap((item) => {
-            const candidate = item as { window?: unknown; points?: unknown };
-            return typeof candidate.window === "string" && windowNeedMinutes(candidate.window) !== undefined && typeof candidate.points === "number" ? [{ window: candidate.window, points: candidate.points }] : [];
-          });
-          if (!needs.length) return reject(-32602, "needs is required");
-          if (params.allowance !== undefined && params.allowance !== "pro_rata" && params.allowance !== "fill") return reject(-32602, "allowance must be pro_rata or fill");
-          if (params.cap_percent !== undefined && (typeof params.cap_percent !== "number" || !Number.isFinite(params.cap_percent) || params.cap_percent < 0 || params.cap_percent > 100)) return reject(-32602, "cap_percent must be 0 through 100");
-          if (params.duration_minutes !== undefined && (typeof params.duration_minutes !== "number" || !Number.isFinite(params.duration_minutes) || params.duration_minutes <= 0)) return reject(-32602, "duration_minutes must be greater than 0");
-          const targetMeters = meter === undefined ? [] : Array.isArray(meter) ? meter : [meter];
-          const accounts = await this.currentAccounts();
-          const disabled = targetMeters.map((item) => disabledPrincipalForMeter(accounts, item)).find((item): item is string => item !== undefined);
-          if (disabled) {
-            // Same documented refused GateOutcome shape `gate` always
-            // returns (docs/json-contract.md: allowed, reason,
-            // meters_checked, unknown, notices), not a JSON-RPC error, so
-            // the daemon, CLI, and direct paths agree.
-            result = { allowed: false, reason: disabledPrincipalReason(disabled), unknown: true, meters_checked: targetMeters, notices: [] } satisfies GateOutcome;
-            break;
-          }
-          await this.poll(undefined, false);
-          const policy = await readPolicy();
-          const reserve = Math.max(policy.freeze_reserve_pct, typeof params.reserve_percent === "number" ? params.reserve_percent : policy.freeze_reserve_pct);
-          const owner = typeof params.owner === "string" ? params.owner : undefined;
-          const planShare = typeof params.plan_share_percent === "number" ? params.plan_share_percent : undefined;
-          const actionClass = typeof params.action_class === "string" ? params.action_class : undefined;
-          const routing = actionClass ? await readRouting() : undefined;
-          result = gateFor(this.store, needs, meter, reserve, params.plan === true, new Date(), { owner, planSharePercent: planShare, actionClass, pacing: policy.pacing, allowance: typeof params.allowance === "string" ? params.allowance : policy.allowance, capPercent: typeof params.cap_percent === "number" ? params.cap_percent : undefined, durationMinutes: typeof params.duration_minutes === "number" ? params.duration_minutes : routing?.costs[actionClass ?? ""]?.duration_minutes, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime, enabledPrincipalIds: new Set(accounts.filter(isAccountEnabled).map((account) => account.name)) }); break;
-        }
-        case "fill": {
-          const meter = typeof params.meter === "string" ? params.meter : "";
-          if (!meter) return reject(-32602, "meter is required");
-          if (params.allowance !== undefined && params.allowance !== "pro_rata" && params.allowance !== "fill") return reject(-32602, "allowance must be pro_rata or fill");
-          if (params.duration_minutes !== undefined && (typeof params.duration_minutes !== "number" || !Number.isFinite(params.duration_minutes) || params.duration_minutes <= 0)) return reject(-32602, "duration_minutes must be greater than 0");
-          const disabled = disabledPrincipalForMeter(await this.currentAccounts(), meter);
-          if (disabled) {
-            // Same documented { meter, error, notices } failure shape `fill`
-            // always returns (docs/json-contract.md), not a JSON-RPC error,
-            // so the daemon, CLI, and direct paths agree.
-            result = { meter, error: disabledPrincipalReason(disabled), notices: [] };
-            break;
-          }
-          const laneCost = typeof params.lane_cost_percent === "number" ? params.lane_cost_percent : undefined;
-          const policy = await readPolicy();
-          const weeklyReserve = typeof params.weekly_reserve_percent === "number" ? params.weekly_reserve_percent : policy.freeze_reserve_pct;
-          const owner = typeof params.owner === "string" ? params.owner : undefined;
-          const planShare = typeof params.plan_share_percent === "number" ? params.plan_share_percent : undefined;
-          const actionClass = typeof params.action_class === "string" ? params.action_class : undefined;
-          const routing = actionClass ? await readRouting() : undefined;
-          result = await fillFor(this.store, meter, laneCost, weeklyReserve, new Date(), { owner, planSharePercent: planShare, actionClass, durationMinutes: typeof params.duration_minutes === "number" ? params.duration_minutes : routing?.costs[actionClass ?? ""]?.duration_minutes, pacing: policy.pacing, allowance: typeof params.allowance === "string" ? params.allowance : policy.allowance, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime, needWindow: typeof params.need === "string" ? params.need : undefined }); break;
-        }
-        case "health": result = {
-          state: this.stopping ? "stopping" : "running",
-          socket: this.path,
-          // Lets install-service tell a daemon an older install started (after an in-place upgrade) from a current one.
-          version: this.startedVersion ?? await headroomVersion(),
-          in_flight: this.inFlight.size,
-          backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })),
-        }; break;
-        default: return reject(-32601, "Method not found");
-      }
-      // For a lease call the audit row also names the owner and meter, since
-      // `caller` alone (the peer pid/argv[1] the client reports at every
-      // request, see callerFrom) does not identify which lease was touched.
-      const auditSubject = request.method === "lease_start" ? `${typeof params.owner === "string" ? params.owner : "?"}:${typeof params.meter_id === "string" ? params.meter_id : "?"}`
-        : request.method === "lease_end" ? `${typeof params.owner === "string" ? params.owner : "?"}:${typeof params.id === "string" ? params.id : "?"}`
-        : request.method === "heartbeat_beat" || request.method === "heartbeat_stop" ? (typeof params.owner === "string" ? params.owner : "?")
-        : request.method === "timer_set" || request.method === "timer_clear" ? `${typeof params.owner === "string" ? params.owner : "?"}:${typeof params.name === "string" ? params.name : "?"}`
-        : typeof params.principal === "string" ? params.principal : typeof params.meter === "string" ? params.meter : null;
+      const dispatched = dispatchDaemonRpc(request.method, params, caller, this.rpcContext);
+      const outcome = dispatched instanceof Promise ? await dispatched : dispatched;
+      if (!outcome.ok) return reject(outcome.code, outcome.message, outcome.subject);
       // health remains available during shutdown so callers can distinguish
       // a draining daemon from a dead socket; its informational audit must
       // not turn that otherwise store-free reply into a closed-store access.
-      this.auditQuietly(caller, request.method, auditSubject, "ok");
-      return finish(rpcResult(request.id, result));
+      this.auditQuietly(caller, request.method, auditSubjectFor(request.method, params), "ok");
+      return finish(rpcResult(request.id, outcome.result));
     } catch (error) {
       this.auditQuietly(caller, request.method, null, "error");
       const message = this.stopping || !this.storeOpen ? "Headroom daemon is stopping" : safeError(error);
