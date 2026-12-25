@@ -1,7 +1,7 @@
 {
   "src/browser-report.ts": 1824,
   "src/cli.ts": 2526,
-  "src/daemon.ts": 1604,
+  "src/daemon.ts": 1286,
   "src/notify.ts": 1204,
   "src/store.ts": 2865,
   "src/usage-store.ts": 1205,
