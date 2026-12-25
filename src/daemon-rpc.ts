@@ -1,4 +1,5 @@
 import { readPolicy, readRouting } from "./config.js";
+import { selectCurrentReadings } from "./current-readings.js";
 import { readDashboardStore } from "./dashboard-data.js";
 import type { PollResult } from "./collector.js";
 import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision, type Policy } from "./policy.js";
@@ -306,7 +307,7 @@ export function dispatchDaemonRpc(method: string, params: RpcParams, caller: str
     case "dashboard": return (async () => {
       const policy = await readPolicy();
       const now = new Date();
-      const rows = ctx.store.latestPerWindow().filter((item) => ctx.accounts.some((account) => account.name === item.principal_id && isAccountEnabled(account)));
+      const rows = selectCurrentReadings(ctx.store, { accounts: ctx.accounts, onlyConfigured: true });
       return ok(readDashboardStore(ctx.store, now, rows, policy));
     })();
     case "status": return (async () => {
