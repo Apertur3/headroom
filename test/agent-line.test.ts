@@ -73,6 +73,10 @@ describe("buildAgentLine", () => {
     const crowded = buildAgentLine([...crowd, reading("claude-main", "all", 10_080, 95), reading("codex-main", "main", 10_080, 80)], defaultPolicy, ["claude-main", "codex-main"], NOW).line;
     expect(crowded).toMatch(/^\[Headroom\] HARVEST MAX .* · HARVEST MAX .* · claude-main wk 95% used FREEZE.* · codex-main wk 80% used/);
     expect(crowded.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    const heldBack = [...["claude-main", "claude-work"].map((name) => reading(name, "all", 10_080, 95, { burn_percent_per_hour: 2 })), reading("codex-main", "main", 10_080, 96, { burn_percent_per_hour: 1 })];
+    const strict = buildAgentLine([...crowd, ...heldBack], defaultPolicy, [], NOW).line;
+    expect(strict).toMatch(/^\[Headroom\] HARVEST MAX/);
+    for (const name of ["claude-main", "claude-work", "codex-main"]) expect(strict).toMatch(new RegExp(`${name} wk 9\\d% used \\(\\+\\d%/h\\) FREEZE`));
     expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
   });
 

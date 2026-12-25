@@ -74,9 +74,14 @@ describe("early usage drops", () => {
   it.each<[string, number, [number, string, Partial<Observation>?][]]>([
     ["a zero that lasted one poll", 0, [[96, "12:00"], [0, "12:05"], [96, "12:10"], [97, "12:15"]]],
     ["a second source still holding the old number", 0, [[3, "11:55"], [95, "12:00", statusline], [3, "12:05"], [4, "12:10"]]],
+    ["one low reading stored twice from the cache", 0, [[95, "11:50"], [95, "11:55", { observed_at: "2026-09-03T11:50:00Z" }], [0, "12:00"], [0, "12:05", { observed_at: "2026-09-03T12:00:00Z" }], [95, "12:10"]]],
+    ["a zero followed by nearly the old number", 0, [[95, "12:00"], [0, "12:05"], [85, "12:10"]]],
+    ["an exhausted report that still stands", 0, [[3, "11:55"], [100, "12:00", { metadata: { exhausted: true } }], [3, "12:05"], [3, "12:10"]]],
     ["a cleared exhausted report", 0, [[3, "11:55"], [100, "12:00", { metadata: { exhausted: true, exhausted_ignored: true } }], [3, "12:05"], [3, "12:10"]]],
     ["a meter that gates nothing", 0, [[40, "12:00", soft], [0, "12:05", soft], [0, "12:10", soft]]],
     ["readings that arrive out of order", 0, [[50, "12:05"], [0, "12:00"], [50, "12:10"]]],
+    ["a real one, with cached copies in between", 1, [[90, "11:50"], [90, "11:55", { observed_at: "2026-09-03T11:50:00Z" }], [0, "12:00"], [0, "12:05", { observed_at: "2026-09-03T12:00:00Z" }], [1, "12:10"]]],
+    ["a real one, seen first by another source that then goes quiet", 1, [[90, "11:55"], [90, "12:00", statusline], [0, "12:03", statusline], [0, "12:05"], [1, "12:10"]]],
     ["a real one, read by its own source on both sides", 1, [[90, "11:55"], [95, "12:00", statusline], [0, "12:05"], [4, "12:10"]]],
   ])("announces only a confirmed free reset: %s", async (_name, count, polls) => {
     const store = await open();

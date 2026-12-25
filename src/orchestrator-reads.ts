@@ -225,7 +225,7 @@ interface HoldOptions { reserves?: Record<string, number>; reserveMeta?: Record<
 function harvestMaxFor(store: HeadroomStore, meterId: string, reservePercent: number, now: Date, options: HoldOptions): string | undefined {
   const { long } = meterWindows(store, meterId);
   const stale = options.staleness_minutes ?? defaultPolicy.staleness_minutes;
-  if (!long || store.dispatchBlockForPrincipal(meterId.split(":")[0])) return undefined;
+  if (!long || store.dispatchBlockForMeterReadOnly(meterId, now) || store.dispatchBlockForPrincipal(meterId.split(":")[0])) return undefined;
   if (store.latestPerWindow(meterId).some((row) => row.window?.minutes && !isVisibilityOnly(row) && !freshnessGate(row, stale, now).ok)) return undefined;
   const reserve = Math.max(reservePercent, reserveSuspendedFor(store, options.reserveMeta ?? {}, meterId, stale, now) ? 0 : reserveFor(options.reserves ?? {}, meterId));
   const leased = store.leases(meterId, true, now).reduce((sum, lease) => sum + Math.max(0, lease.expected_percent ?? 0), 0);

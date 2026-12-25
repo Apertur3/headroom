@@ -243,9 +243,13 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   // A HARVEST MAX meter is named once: its short window's CONSERVE next to it would say the opposite.
   const listed = accounts.filter((account) => !maxMeters.has(account.meter ?? ""));
   const spare = spareWeekSegments(weeks, maxMeters, policy, freeResets);
-  // Two lead at most, so the accounts to stay off always fit within the length cap.
-  const lead = [...spare.slice(0, 2), ...expiringCreditSegments(rows, now)];
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(listed, [...spare.slice(2), ...marks, ...unconfirmed.map((item) => item.text)], lead), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  const extra = [...marks, ...unconfirmed.map((item) => item.text)];
+  const lineWith = (leads: number): string => joinLine(listed, [...spare.slice(leads), ...extra], [...spare.slice(0, leads), ...expiringCreditSegments(rows, now)]);
+  // Two lead, or one when two would push an account to hold back past the length cap.
+  const heldBack = listed.filter((account) => account.state === "FREEZE" || account.state === "CONSERVE").at(-1);
+  const two = lineWith(2);
+  const line = heldBack && !two.includes(segment(heldBack)) ? lineWith(1) : two;
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line, accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

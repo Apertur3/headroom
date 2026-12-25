@@ -212,6 +212,13 @@ describe("HARVEST MAX", () => {
       store.insert({ ...fiveHour(17, "2026-09-03T12:00:30Z", "2026-09-03T15:00:00Z"), quantity: null, freshness: "failed", reason: "HTTP 500" });
       expect(gate(5)).toMatchObject({ allowed: false, unknown: true, notices: [] });
       store.insert(fiveHour(17, "2026-09-03T12:00:40Z", "2026-09-03T15:00:00Z"));
+      // A limit report blocks the meter, also after the next poll shows room.
+      store.reportExhausted("claude-main:all", null, "429", now);
+      store.insert(fiveHour(17, "2026-09-03T12:00:50Z", "2026-09-03T15:00:00Z"));
+      store.insert(weekly(5, "2026-09-03T12:00:50Z", "2026-09-03T13:30:00Z"));
+      expect(store.dispatchBlockForMeterReadOnly("claude-main:all", now)).toBeTruthy();
+      expect(planFor(store, "claude-main:all", 10, now).notices).toEqual([]);
+      store.recoverExhausted("claude-main:all", null, now);
       // The same usage with days to go keeps the brake on.
       store.insert(weekly(5, "2026-09-03T12:01:00Z", "2026-09-08T13:30:00Z"));
       expect(gate(40)).toMatchObject({ allowed: false, reason: expect.stringContaining("pro-rata"), notices: [] });

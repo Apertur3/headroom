@@ -572,8 +572,9 @@ function projectionItem(store: HeadroomStore, event: HeadroomEvent, evidence: Ob
 /** Overrides for a reset category take precedence over the reset_seen umbrella. A confirmed free reset (free-reset.ts) follows the same rules unless named itself. */
 export function wantsEvent(event: HeadroomEvent, config: NotifyConfig): boolean {
   if (event.kind === "plan_changed" || event.kind === "exhausted_reported" || event.kind === "exhausted_cleared" || event.metadata?.credit_spent_on_free_plan === true) return true;
-  const named = config.events.includes(event.kind); const freeReset = event.kind === "free_reset_used" && event.origin === "inferred";
-  if (freeReset ? named || !event.metadata?.unscheduled || config.events_off.includes("free_reset_used") : event.kind !== "reset_seen") return named && (!freeReset || event.metadata?.unscheduled === true);
+  const named = config.events.includes(event.kind); const freeReset = event.kind === "free_reset_used" && !event.meter_id?.endsWith(":credits");
+  if (freeReset ? !event.metadata?.unscheduled || config.events_off.includes(event.kind) : event.kind !== "reset_seen") return !freeReset && named;
+  if (freeReset && named && (config.events_on.includes(event.kind) || !PRESET_EVENTS[config.preset].includes(event.kind))) return true;
   const category = event.metadata?.unscheduled ? "reset_unscheduled"
     : event.metadata?.window_minutes === 300 ? "reset_scheduled_short"
     : event.metadata?.window_minutes === 10_080 ? "reset_scheduled_weekly" : "reset_seen";
