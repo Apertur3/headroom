@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { readRouting } from "./config.js";
 import { computeFill, computePlan, evaluateBurst, evaluateFillAllowance, evaluateProRataLine, fillClassFits, windowNeedLabel, windowNeedMinutes, type FillClassFit, type FillResult, type GateNeed, type GateResult, type PlanResult } from "./pacing.js";
 import { maxMoreBeforeReset } from "./cost.js";
+import { harvestMax, leasedAtRealCost } from "./harvest-max.js";
 import {
   blockedLaneReason, canConsume, isVisibilityOnly, defaultPolicy, freshnessGate, formatReserveCeiling, reserveAttributionBracket, reserveCeilingSteps, reserveEntryFor, reserveFor,
   withOtherOwnerReservations, type CanDecision, type Policy, type ReserveEntry,
@@ -217,15 +218,30 @@ export type PlanSuccess = { meter: string } & PlanResult & {
 };
 type PlanCore = PlanSuccess | { meter: string; error: string };
 
-/** Adds gate/plan/fill's shared `notices` (issue #20): for
+interface HoldOptions { reserves?: Record<string, number>; reserveMeta?: Record<string, ReserveEntry>; staleness_minutes?: number; }
+
+/** See harvest-max.ts. Unset when any window of the meter is unreadable or the account is blocked:
+ * there is nothing to run on it then. Leases count against the week, as they do in the gate. */
+function harvestMaxFor(store: HeadroomStore, meterId: string, reservePercent: number, now: Date, options: HoldOptions): string | undefined {
+  const { long } = meterWindows(store, meterId);
+  const stale = options.staleness_minutes ?? defaultPolicy.staleness_minutes;
+  if (!long || store.dispatchBlockForMeterReadOnly(meterId, now) || store.dispatchBlockForPrincipal(meterId.split(":")[0])) return undefined;
+  if (store.latestPerWindow(meterId).some((row) => row.window?.minutes && !isVisibilityOnly(row) && !freshnessGate(row, stale, now).ok)) return undefined;
+  const reserve = Math.max(reservePercent, reserveSuspendedFor(store, options.reserveMeta ?? {}, meterId, stale, now) ? 0 : reserveFor(options.reserves ?? {}, meterId));
+  if (!harvestMax(long, reserve, now)) return undefined;
+  return harvestMax(long, reserve + leasedAtRealCost(store, store.leases(meterId, true, now), meterId, now), now);
+}
+
+/** Adds gate/plan/fill's shared `notices` (issue #20): HARVEST MAX first, then for
  * UNSCHEDULED_RESET_HOURS after an unscheduled reset on any of the given
  * meters, one line saying capacity appeared and to re-plan. Every caller of
  * `gateFor`/`planFor`/`fillFor` -- the CLI's direct-read fallback, the
  * daemon's own RPC handlers, and MCP's direct fallback -- goes through
  * these three functions, so this is the single place the notice needs to be
  * attached for it to reach every surface. */
-function unscheduledResetNotices(store: HeadroomStore, meterIds: string[], now: Date): string[] {
-  return store.recentUnscheduledResets(meterIds, now).map((item) => `unscheduled reset on ${item.meter_id} at ${item.created_at}; capacity appeared, re-plan`);
+function capacityNotices(store: HeadroomStore, meterIds: string[], reservePercent: number, now: Date, options: HoldOptions): string[] {
+  const max = [...new Set(meterIds)].flatMap((id) => { const text = harvestMaxFor(store, id, reservePercent, now, options); return text ? [`HARVEST MAX on ${id}: ${text}; even pacing is off, run as much as fits`] : []; });
+  return [...max, ...store.recentUnscheduledResets(meterIds, now).map((item) => `unscheduled reset on ${item.meter_id} at ${item.created_at}; capacity appeared, re-plan`)];
 }
 
 export type PlanOutcome = PlanCore & { notices: string[] };
@@ -291,7 +307,7 @@ function planForCore(store: HeadroomStore, meter: string, reservePercent: number
 
 export function planFor(store: HeadroomStore, meter: string, reservePercent: number, now = new Date(), staleMinutes = defaultPolicy.staleness_minutes, reserves: Record<string, number> = {}, needWindow?: string, targetPoints?: number, reserveMeta: Record<string, ReserveEntry> = {}, policyMtime: string | null = null): PlanOutcome {
   const result = planForCore(store, meter, reservePercent, now, staleMinutes, reserves, needWindow, targetPoints, reserveMeta, policyMtime);
-  return { ...result, notices: unscheduledResetNotices(store, [meter], now) };
+  return { ...result, notices: capacityNotices(store, [meter], reservePercent, now, { reserves, reserveMeta, staleness_minutes: staleMinutes }) };
 }
 
 export interface GateOptions {
@@ -431,9 +447,11 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
     // evaluates: the same action consumes both a 5h and a weekly allowance.
     // This mirrors canRouteWithLeases, whose adjusted observations already
     // make another owner's reservation visible to `can`.
-    const reservedPercent = store.leases(id, true, now)
-      .filter((lease) => (options.includeOwnerReservations || lease.owner !== options.owner) && lease.expected_percent !== null && lease.expected_percent > 0)
-      .reduce((sum, lease) => sum + (lease.expected_percent ?? 0), 0);
+    // In HARVEST MAX they count at what such jobs really cost.
+    const max = harvestMaxFor(store, id, reservePercent, now, options);
+    const counted = store.leases(id, true, now)
+      .filter((lease) => (options.includeOwnerReservations || lease.owner !== options.owner) && lease.expected_percent !== null && lease.expected_percent > 0);
+    const reservedPercent = max ? leasedAtRealCost(store, counted, id, now) : counted.reduce((sum, lease) => sum + (lease.expected_percent ?? 0), 0);
     lastReservedPercent = reservedPercent;
     const reservedSuffix = reservedPercent > 0 ? ` after ${reservedPercent.toFixed(1)}% already leased` : "";
 
@@ -547,7 +565,7 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
         const burn = store.burnRateFor([fiveHourRow], now, 60).get(`${id}:${fiveHourRow.window!.minutes}`);
         const fill = evaluateFillAllowance({
           usedPercent: fiveHourRow.quantity!.used,
-          reservedByOthersPercent: reservedPercent,
+          reservedByOthersPercent: reservedPercent, burnIncludesReserved: Boolean(max),
           burnPercentPerHour: burn?.burn_percent_per_hour ?? null,
           laneHours: durationMinutes / 60,
           capPercent: cap,
@@ -568,7 +586,7 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
           return { allowed: false, reason: `${fill.reason}${attribution}`, meters_checked: checked, ...fillFields, ...(fill.unknown ? { unknown: true as const } : {}) };
         }
         lastResult = { allowed: true, reason: fill.reason, ...(notEnforced.length ? { not_enforced: notEnforced } : {}), ...fillFields };
-      } else if (pacing === "even" && fiveHourRow.resets_at && fiveHourRow.window?.minutes && options.owner) {
+      } else if (pacing === "even" && !max && fiveHourRow.resets_at && fiveHourRow.window?.minutes && options.owner) {
         const windowStart = new Date(Date.parse(fiveHourRow.resets_at) - fiveHourRow.window.minutes * 60_000);
         const windowHours = fiveHourRow.window.minutes / 60;
         const ownerLeases = store.leases(id, true, now).filter((lease) => lease.owner === options.owner);
@@ -603,7 +621,7 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
 
 export function gateFor(store: HeadroomStore, needs: GateNeed[], meter: string | string[] | undefined, reservePercent: number, usePlan: boolean, now = new Date(), options: GateOptions = {}): GateOutcome {
   const result = gateForCore(store, needs, meter, reservePercent, usePlan, now, options);
-  return { ...result, notices: unscheduledResetNotices(store, result.meters_checked, now) };
+  return { ...result, notices: capacityNotices(store, result.meters_checked, reservePercent, now, options) };
 }
 
 /**
@@ -751,9 +769,10 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
     const widerFreshness = freshnessGate(wider, staleMinutes, now);
     if (!widerFreshness.ok) return { meter, error: widerFreshness.reason };
   }
-  const reservedPercent = store.leases(meter, true, now)
-    .filter((lease) => (options.includeOwnerReservations || lease.owner !== options.owner) && lease.expected_percent !== null && lease.expected_percent > 0)
-    .reduce((sum, lease) => sum + (lease.expected_percent ?? 0), 0);
+  const max = harvestMaxFor(store, meter, weeklyReservePercent, now, options);
+  const counted = store.leases(meter, true, now)
+    .filter((lease) => (options.includeOwnerReservations || lease.owner !== options.owner) && lease.expected_percent !== null && lease.expected_percent > 0);
+  const reservedPercent = max ? leasedAtRealCost(store, counted, meter, now) : counted.reduce((sum, lease) => sum + (lease.expected_percent ?? 0), 0);
   const used5h = Math.min(100, tight.quantity!.used + reservedPercent);
   // With no distinct weekly window, the tight window IS the weekly boundary
   // too when it isn't the 5h one (Codex's main pool with 5h not enforced):
@@ -765,7 +784,8 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
   const windowUsed = windowShortLabel(tight.window?.minutes);
   const secondsLeft = tight.resets_at ? Math.max(0, (Date.parse(tight.resets_at) - now.getTime()) / 1000) : null;
   const learned = laneCostOverride === undefined ? store.learnedCostForMeter(meter) : undefined;
-  const laneCost = laneCostOverride ?? learned?.median_percent;
+  // A meter moves in whole points: a job learned at 0 still counts as 1, or no lane would ever fit.
+  const laneCost = laneCostOverride ?? (learned && Math.max(1, learned.median_percent));
   const source: FillOutcome["lane_cost_source"] = laneCostOverride !== undefined ? "given" : learned ? "learned" : "unknown";
 
   const pacing = options.pacing ?? "even";
@@ -780,7 +800,7 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
   // (with no owner plan share on file yet) would otherwise collapse the
   // allowance to near zero for no real reason.
   const fillApplies = isFiveHour && tight.window?.minutes;
-  const evenPacingApplies = pacing === "even" && fillApplies;
+  const evenPacingApplies = pacing === "even" && fillApplies && !max;
   let used5hForLanes = used5h;
   let allowanceBasis: FillOutcome["allowance_basis"] = "full";
   if (fillApplies && allowance === "fill") {
@@ -801,7 +821,7 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
     const burn = store.burnRateFor([tight], now, 60).get(`${meter}:${tight.window!.minutes}`);
     const fillEval = evaluateFillAllowance({
       usedPercent: tight.quantity!.used,
-      reservedByOthersPercent: reservedPercent,
+      reservedByOthersPercent: reservedPercent, burnIncludesReserved: Boolean(max),
       burnPercentPerHour: burn?.burn_percent_per_hour ?? null,
       laneHours: durationMinutes / 60,
       capPercent: 100,
@@ -841,7 +861,7 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
   const routing = await readRouting();
   const costs = Object.fromEntries(Object.entries(routing.costs).map(([actionClass, cost]) => {
     const classLearned = store.learnedCost(actionClass)[0];
-    return [actionClass, { percent: classLearned ? classLearned.median_percent : cost.percent, duration_minutes: cost.duration_minutes }];
+    return [actionClass, { percent: classLearned ? Math.max(1, classLearned.median_percent) : cost.percent, duration_minutes: cost.duration_minutes }];
   }));
   const remainingPercent = Math.max(0, 100 - used5hForLanes) - 5; // same 5-point safety margin as the lane count
   const remainingMinutes = secondsLeft === null ? 0 : secondsLeft / 60;
@@ -858,7 +878,7 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
 
 export async function fillFor(store: HeadroomStore, meter: string, laneCostOverride: number | undefined, weeklyReservePercent: number, now = new Date(), options: FillOptions = {}): Promise<FillCore & { notices: string[] }> {
   const result = await fillForCore(store, meter, laneCostOverride, weeklyReservePercent, now, options);
-  return { ...result, notices: unscheduledResetNotices(store, [meter], now) };
+  return { ...result, notices: capacityNotices(store, [meter], weeklyReservePercent, now, options) };
 }
 
 export interface RouteCandidate {

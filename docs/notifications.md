@@ -68,12 +68,12 @@ name appears in both. Supported names:
 
 | Name | Meaning |
 | --- | --- |
-| `reset_unscheduled` | An unexpected reset on any window. |
+| `reset_unscheduled` | An unexpected reset on any window, including a free reset where the vendor empties a window early but keeps its reset time. A free reset is sent once a second reading confirms it. |
 | `reset_scheduled_weekly` | A scheduled weekly reset. |
 | `reset_scheduled_short` | A scheduled 5h reset. |
 | `reset_seen` | All resets, subject to the short-window rule below. Turning it off disables all resets. |
 | `usage_dropped` | An early partway usage drop with the reset time unchanged: a partial reset or a raised limit. On in `calm`. |
-| `free_reset_granted`, `free_reset_used` | Reset credits granted or consumed. |
+| `free_reset_granted`, `free_reset_used` | Reset credits granted or consumed. Turning `free_reset_used` off also silences free resets by the vendor. |
 | `vendor_inconsistent` | Vendor readings flipped between two window identities; Headroom is holding the earlier reading. |
 | `credits_changed`, `plan_changed` | Credit balance or subscription plan changes. |
 | `source_failed`, `source_recovered` | A source stopped answering or is reading again. |

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveNotifyEvents, wantsEvent, type NotifyConfig } from "../src/notify.js";
 import { eventText, thresholdText } from "../src/notify-format.js";
 import type { EventKind, HeadroomEvent, Observation } from "../src/types.js";
 
@@ -17,6 +18,30 @@ const observation: Observation = {
 };
 
 describe("phone notification text", () => {
+  it("announces a free reset by default, with the time it is lost", () => {
+    const freeReset = event("free_reset_used", { origin: "inferred", metadata: { unscheduled: true, window_minutes: 10_080, used_percent: 0, previous_used_percent: 90, resets_at: new Date(Date.parse(at) + 3_600_000).toISOString() } });
+    expect(eventText(freeReset, [observation])).toMatch(/^🎁 Free reset\nClaude main weekly is back to 0% \(was 90%\) at 03:24\.\nUse it before \w+ \d+ 04:24: /);
+    const config = (on: string[], off: string[], preset: "calm" | "quiet" = "calm") => ({ preset, events_on: on, events_off: off, events: resolveNotifyEvents(preset, on, off) }) as NotifyConfig;
+    expect(wantsEvent(freeReset, config([], []))).toBe(true);
+    expect(wantsEvent(freeReset, config([], [], "quiet"))).toBe(true);
+    expect(wantsEvent(freeReset, config([], ["reset_unscheduled"]))).toBe(false);
+    expect(wantsEvent(freeReset, config([], ["free_reset_used"]))).toBe(false);
+    expect(wantsEvent(event("free_reset_used"), config([], []))).toBe(false);
+    // It follows unscheduled resets unless named itself; an unconfirmed drop never sends.
+    expect(wantsEvent(freeReset, config([], ["reset_seen"]))).toBe(false);
+    expect(wantsEvent(freeReset, config(["free_reset_used"], ["reset_unscheduled"]))).toBe(true);
+    expect(wantsEvent(freeReset, { ...config([], []), events: ["reset_seen"] })).toBe(true);
+    expect(wantsEvent({ ...freeReset, metadata: null }, config(["free_reset_used"], []))).toBe(false);
+    const everything = (off: string[]) => ({ ...config([], off), preset: "everything", events: resolveNotifyEvents("everything", [], off) }) as NotifyConfig;
+    expect([[], ["reset_seen"], ["reset_unscheduled"], ["free_reset_used"]].map((off) => wantsEvent(freeReset, everything(off)))).toEqual([true, false, false, false]);
+    // A reset credit the user recorded by hand is its own event, sent when asked for.
+    const manual = { ...freeReset, meter_id: "claude-main:credits", metadata: null };
+    expect([wantsEvent(manual, everything([])), wantsEvent(manual, config(["free_reset_used"], [])), wantsEvent(manual, config([], []))]).toEqual([true, true, false]);
+    const bare = { ...freeReset, metadata: { unscheduled: true, window_minutes: 10_080, baseline_hours: 50 } };
+    expect(eventText(bare, [{ ...observation, quantity: { used: 88.4, limit: 100, remaining: 11.6, unit: "percent" } }, { ...observation, quantity: { used: 0.2, limit: 100, remaining: 99.8, unit: "percent" } }]))
+      .toMatch(/back to 0% \(was 88% when last read, 50h earlier\) at .*\nUse it before \w+ \d+ 14:00: /);
+  });
+
   it("formats every stored event kind from fixed facts", () => {
     const evidence = [{ ...observation, metadata: { plan: "Pro" } }, observation];
     const texts = {

@@ -18,7 +18,8 @@ import { readPolicy } from "./config.js";
 import { isMoneyCredit } from "./cost.js";
 import { creditsLapsed, isCurrentBankedResetObservation } from "./credits.js";
 import { headroomHome } from "./paths.js";
-import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, type Policy } from "./policy.js";
+import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, reserveFor, type Policy } from "./policy.js";
+import { harvestMax } from "./harvest-max.js";
 import { formatResetsIn, servedResetsIn } from "./resets.js";
 import { formatRatePercent, labelForMinutes, shortMeter } from "./status-view.js";
 import type { Observation, PaceState } from "./types.js";
@@ -164,7 +165,32 @@ function expiringCreditSegments(rows: Observation[], now: Date): string[] {
   });
 }
 
-function segment(account: AgentLineAccount): string {
+/** What policy withholds on a meter: the freeze reserve or its own, whichever is larger. */
+function withheld(policy: Policy, meterId: string): number { return Math.max(policy.freeze_reserve_pct, reserveFor(policy.reserve, meterId)); }
+
+/** Weekly rows with something to run on: a meter that is unreadable or at FREEZE has nothing. */
+function usableWeeks(rows: Observation[], accounts: AgentLineAccount[], now: Date): Observation[] {
+  const usable = new Set(accounts.filter((account) => account.state !== "UNKNOWN" && account.state !== "FREEZE").map((account) => account.meter));
+  return rows.filter((item) => isCandidate(item) && item.quantity?.unit === "percent" && item.window?.minutes === 10_080 && Date.parse(item.resets_at ?? "") > now.getTime() && usable.has(sanitizeName(item.meter_id)))
+    .sort((a, b) => Date.parse(a.resets_at!) - Date.parse(b.resets_at!));
+}
+
+/** HARVEST MAX, or a week that just got a free reset. Accounts are listed
+ * most constrained first, so these are the ones the length cap would drop; they lead the line
+ * instead, soonest reset first. */
+function spareWeekSegments(weeks: Observation[], maxMeters: ReadonlyMap<string, string>, policy: Policy, freeResets: (meters: string[]) => string[]): string[] {
+  const freeResetMeters = new Set(weeks.length ? freeResets([...new Set(weeks.map((item) => item.meter_id))]) : []);
+  return weeks.flatMap((item) => {
+    const name = sanitizeName(item.meter_id.replace(/:(?:all|main)$/, ""));
+    const max = maxMeters.get(sanitizeName(item.meter_id));
+    if (max) return [`HARVEST MAX ${name}: ${max}`];
+    const left = 100 - item.quantity!.used;
+    return freeResetMeters.has(item.meter_id) && left - withheld(policy, item.meter_id) >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
+  });
+}
+
+function segment(account: AgentLineAccount, short = false): string {
+  if (short) return `${account.name} ${account.state}`;
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
   const burnText = burn === null || burn === undefined ? "" : ` (${burn >= 0 ? "+" : ""}${formatRatePercent(burn)})`;
@@ -177,9 +203,9 @@ function segment(account: AgentLineAccount): string {
 
 /** Joins the account segments, most constrained first, dropping from the end
  * past MAX_LINE_CHARS and naming how many were left out. */
-function joinLine(accounts: AgentLineAccount[], extra: string[] = [], lead: string[] = []): string {
+function joinLine(accounts: AgentLineAccount[], extra: string[] = [], lead: string[] = [], short = false): string {
   if (!accounts.length && !extra.length && !lead.length) return `${PREFIX} no accounts with a quota reading`;
-  const segments = [...lead, ...accounts.map(segment), ...extra];
+  const segments = [...lead, ...accounts.map((account) => segment(account, short)), ...extra];
   let kept = segments.length;
   const render = (count: number): string => `${PREFIX} ${segments.slice(0, count).join(SEPARATOR)}${count < segments.length ? `${SEPARATOR}+${segments.length - count} more` : ""}`;
   while (kept > 1 && render(kept).length > MAX_LINE_CHARS) kept -= 1;
@@ -197,7 +223,7 @@ function rank(account: AgentLineAccount): number {
  * shape). `principals` names every enabled, non-local account so one that has
  * never been read still shows up as UNKNOWN instead of vanishing.
  */
-export function buildAgentLine(observations: Observation[], policy: Policy, principals: string[], now = new Date(), marks: string[] = []): AgentLine {
+export function buildAgentLine(observations: Observation[], policy: Policy, principals: string[], now = new Date(), marks: string[] = [], freeResets: (meters: string[]) => string[] = () => []): AgentLine {
   const byPrincipal = new Map<string, Observation[]>();
   for (const name of principals) byPrincipal.set(name, []);
   for (const item of observations) {
@@ -212,7 +238,20 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], expiringCreditSegments([...byPrincipal.values()].flat(), now)), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  const rows = [...byPrincipal.values()].flat();
+  const weeks = usableWeeks(rows, accounts, now);
+  const maxMeters = new Map(weeks.flatMap((item) => { const text = harvestMax(item, withheld(policy, item.meter_id), now); return text ? [[sanitizeName(item.meter_id), text] as const] : []; }));
+  // A HARVEST MAX meter is named once: its short window's CONSERVE next to it would say the opposite.
+  const listed = accounts.filter((account) => !maxMeters.has(account.meter ?? ""));
+  const spare = spareWeekSegments(weeks, maxMeters, policy, freeResets);
+  const extra = [...marks, ...unconfirmed.map((item) => item.text)];
+  const lineWith = (leads: number, short = false): string => joinLine(listed, [...spare.slice(leads), ...extra], [...spare.slice(0, leads), ...expiringCreditSegments(rows, now)], short);
+  // Two lead, fewer when they would push an account to hold back past the length cap; accounts
+  // shrink to name and state before the last lead gives way.
+  const heldBack = listed.filter((account) => account.state === "FREEZE" || account.state === "CONSERVE").at(-1);
+  const options = ([[2, false], [1, false], [1, true], [0, true]] as const).map(([leads, short]) => ({ text: lineWith(leads, short), short }));
+  const line = (options.find(({ text, short }) => !heldBack || text.replace("[Headroom] ", "").split(" · ").includes(segment(heldBack, short))) ?? options[2]!).text;
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line, accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

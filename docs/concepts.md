@@ -333,6 +333,10 @@ never recommends using a credit.
 elapsed; spending ahead of it by more than a small tolerance is refused even when the plain reserve
 check would allow it. The burst check looks at the meter's own last-10-minutes burn independent of
 any plan: more than twice the plan rate refuses with a reason naming when the line would catch up.
+A meter in HARVEST MAX (a week with 25% or more unused, not counting reserves and active leases, that
+resets within 24 hours) skips both too: what is left is lost at the reset. There, a running
+job counts at twice the share that jobs finished in the last hour really used of their bookings,
+never under 1 point and never at more than it booked.
 `pacing = "none"` skips both, leaving only the plain reserve/plan-line checks. `headroom fill --meter
 M --until-reset [--lane-cost N] --owner X` reports how many lanes of queued work fit in the
 remaining window: under even pacing, with the default pro-rata basis, it only offers

@@ -45,6 +45,52 @@ function credits(principal: string, available: number, expires: string, override
 }
 
 describe("buildAgentLine", () => {
+  it("leads with a week that is about to be lost unused, even when the line is full", () => {
+    const names = ["claude-main", "codex-main", "cursor-main", "copilot-main", "kimi-main", "grok-main"];
+    const busy = names.map((name) => reading(name, "main", 10_080, 60, { burn_percent_per_hour: 1 }));
+    const soon = new Date(NOW.getTime() + 96 * 60_000).toISOString();
+    const spare = reading("antigravity-2", "gemini", 10_080, 3, { resets_at: soon, burn_percent_per_hour: 2 });
+    const line = (rows: Observation[], free: string[] = []) => buildAgentLine(rows, defaultPolicy, [...names, "antigravity-2"], NOW, [], () => free).line;
+    const full = line([...busy, spare]);
+    expect(full).toMatch(/^\[Headroom\] HARVEST MAX antigravity-2:gemini: 97% of the week unused, lost in 1h 36m · /);
+    expect(full.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    // Its fast 5h window would read CONSERVE beside it; the meter is named once. A full 5h window leaves nothing to run.
+    const fiveHour = (used: number) => reading("antigravity-2", "gemini", 300, used, { resets_at: new Date(NOW.getTime() + 163 * 60_000).toISOString(), burn_percent_per_hour: 27 });
+    expect(line([spare, fiveHour(31)])).toBe("[Headroom] HARVEST MAX antigravity-2:gemini: 97% of the week unused, lost in 1h 36m" + names.map((name) => ` · ${name} UNKNOWN (no reading)`).sort().join(""));
+    expect(line([spare, fiveHour(97)])).toMatch(/^\[Headroom\] antigravity-2:gemini 5h 97% used \(\+27%\/h\) FREEZE/);
+    // Nearly used up, stale, or days away: nothing to say.
+    for (const row of [{ ...spare, quantity: { used: 80, limit: 100, remaining: 20, unit: "percent" } }, { ...spare, freshness: "stale" }, reading("antigravity-2", "gemini", 10_080, 3)] as Observation[])
+      expect(line([...busy, row])).not.toMatch(/of the week/);
+    expect(buildAgentLine([spare], { ...defaultPolicy, reserve: { "antigravity-2:gemini": 100 } }, ["antigravity-2"], NOW).line).not.toMatch(/of the week/);
+    expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 12 * 3_600_000).toISOString() }])).toMatch(/HARVEST MAX/);
+    expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 25 * 3_600_000).toISOString() }])).not.toMatch(/HARVEST MAX/);
+    // Nothing to run on: held back by the freeze reserve, no limit, no usable number, or an unreadable 5h window.
+    expect(buildAgentLine([spare], { ...defaultPolicy, freeze_reserve_pct: 80 }, ["antigravity-2"], NOW).line).not.toMatch(/HARVEST MAX/);
+    for (const rows of [[{ ...spare, quantity: { used: 0, limit: null, remaining: null, unit: "percent" } }], [{ ...spare, quantity: { ...spare.quantity!, used: Number.NaN } }], [spare, { ...fiveHour(3), freshness: "failed", quantity: null }]] as Observation[][])
+      expect(line(rows)).not.toMatch(/HARVEST MAX/);
+    // Many at once never push out the accounts to stay off.
+    const crowd = ["a", "b", "c", "d"].map((name) => reading(`antigravity-${name}`, "gemini", 10_080, 3, { resets_at: soon }));
+    const crowded = buildAgentLine([...crowd, reading("claude-main", "all", 10_080, 95), reading("codex-main", "main", 10_080, 80)], defaultPolicy, ["claude-main", "codex-main"], NOW).line;
+    expect(crowded).toMatch(/^\[Headroom\] HARVEST MAX .* · HARVEST MAX .* · claude-main wk 95% used FREEZE.* · codex-main wk 80% used/);
+    expect(crowded.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    const heldBack = [...["claude-main", "claude-work"].map((name) => reading(name, "all", 10_080, 95, { burn_percent_per_hour: 2 })), reading("codex-main", "main", 10_080, 96, { burn_percent_per_hour: 1 })];
+    const strict = buildAgentLine([...crowd, ...heldBack], defaultPolicy, [], NOW).line;
+    expect(strict).toMatch(/^\[Headroom\] HARVEST MAX/);
+    for (const name of ["claude-main", "claude-work", "codex-main"]) expect(strict).toMatch(new RegExp(`${name} wk 9\\d% used \\(\\+\\d%/h\\) FREEZE`));
+    const five = [...heldBack, reading("kimi-main", "main", 10_080, 95, { burn_percent_per_hour: 2 }), reading("cursor-main", "main", 10_080, 97, { burn_percent_per_hour: 2 })];
+    const tight = buildAgentLine([crowd[0]!, ...five], defaultPolicy, [], NOW).line;
+    expect(tight).toMatch(/^\[Headroom\] HARVEST MAX antigravity-a:gemini: 97% of the week unused, lost in 1h 36m · /);
+    for (const name of ["claude-main", "claude-work", "codex-main", "kimi-main", "cursor-main"]) expect(tight).toContain(`${name} FREEZE`);
+    expect(tight.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    // A name that ends like another account's is not mistaken for it.
+    const alike = buildAgentLine([crowd[0]!, ...["antigravity-c", "antigravity-d", "antigravity-e", "antigravity-f", "antigravity-g", "antigravity-h", "antigravity-i"].map((name, index) => reading(name, "gemini", 10_080, 99 - index, { burn_percent_per_hour: 2 })), reading("gemini", "main", 10_080, 91, { burn_percent_per_hour: 2 })], defaultPolicy, [], NOW).line;
+    expect(alike.split(" · ").some((part) => /^(\[Headroom\] )?gemini FREEZE/.test(part))).toBe(true);
+    // Without a HARVEST MAX too, six accounts to hold back all stay readable.
+    const six = buildAgentLine([...five, reading("codex-work", "main", 10_080, 95, { burn_percent_per_hour: 2 })], defaultPolicy, [], NOW).line;
+    expect(six.match(/FREEZE/g)).toHaveLength(6);
+    expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
+  });
+
   it("names one binding window per account with pace word, burn and reset, in about 200 characters", () => {
     const claudeWeek = reading("claude-main", "all", 10_080, 4, { burn_percent_per_hour: 0.5 });
     const claudeFive = reading("claude-main", "all", 300, 6, { burn_percent_per_hour: 3 });

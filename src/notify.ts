@@ -563,16 +563,17 @@ function projectionForEvent(store: HeadroomStore, event: HeadroomEvent, evidence
 
 function projectionItem(store: HeadroomStore, event: HeadroomEvent, evidence: Observation[], siblings: Observation[]): NotifyItem | undefined {
   const projection = projectionForEvent(store, event, evidence);
-  // A stall close to the reset remains visible in status and event history,
-  // but is not worth a phone interruption. Strictly under 75% leaves a gap.
+  // A stall within 75% of the reset stays in status and event history only: not worth a phone interruption.
   if (!projection || projection.empty_in_seconds >= projection.reset_in_seconds * 0.75) return undefined;
   return { id: event.id, kind: event.kind, meter: event.meter_id, principal: event.principal_id, at: event.created_at, window_key: projection.window_key, delivery_identity: `pace_projection_conserve:${projection.window_key}:plain`, text: eventText(event, evidence, siblings), projection };
 }
 
-/** Overrides for a reset category take precedence over the reset_seen umbrella. */
+/** Overrides for a reset category take precedence over the reset_seen umbrella. A confirmed free reset (free-reset.ts) follows the same rules unless named itself. */
 export function wantsEvent(event: HeadroomEvent, config: NotifyConfig): boolean {
   if (event.kind === "plan_changed" || event.kind === "exhausted_reported" || event.kind === "exhausted_cleared" || event.metadata?.credit_spent_on_free_plan === true) return true;
-  if (event.kind !== "reset_seen") return config.events.includes(event.kind);
+  const named = config.events.includes(event.kind); const freeReset = event.kind === "free_reset_used" && !event.meter_id?.endsWith(":credits");
+  if (freeReset ? !event.metadata?.unscheduled || config.events_off.includes(event.kind) : event.kind !== "reset_seen") return !freeReset && named;
+  if (freeReset && named && (config.events_on.includes(event.kind) || !PRESET_EVENTS[config.preset].includes(event.kind))) return true;
   const category = event.metadata?.unscheduled ? "reset_unscheduled"
     : event.metadata?.window_minutes === 300 ? "reset_scheduled_short"
     : event.metadata?.window_minutes === 10_080 ? "reset_scheduled_weekly" : "reset_seen";
@@ -816,9 +817,8 @@ function eventItem(store: HeadroomStore, event: HeadroomEvent, evidence: Observa
   const identity = event.kind === "source_failed"
     ? `source_failed:${event.meter_id ?? event.principal_id ?? "none"}:outage`
     : `${event.kind}:${event.meter_id ?? event.principal_id ?? "none"}:${window ?? "none"}${planStage ? `:${planStage}` : ""}${modelId ? `:${modelId}` : ""}`;
-  // A plan transition without a vendor reset is not a windowed alert: its
-  // event identity must preserve a later restoration as a distinct message.
-  const id = event.meter_id && minutes && resetsAt ? `${event.kind}:${window}${planStage ? `:${planStage}` : ""}` : event.id;
+  // A plan transition without a vendor reset, or a second free reset in one window, keeps its event identity: each is a distinct message.
+  const id = event.meter_id && minutes && resetsAt && !(event.kind === "free_reset_used" && event.metadata?.unscheduled) ? `${event.kind}:${window}${planStage ? `:${planStage}` : ""}` : event.id;
   return { id, ...(event.kind === "source_failed" || event.kind === "source_recovered" ? { source_health_event_id: event.id } : {}), kind: event.kind, meter: event.meter_id, principal: event.principal_id, at: event.created_at, window_key: window, delivery_identity: identity, text: eventText(event, evidence, siblings) };
 }
 

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { assertSafeAncestry, headroomHome, migrateLegacyHome } from "./paths.js";
 import { encodeResetSeen } from "./resets.js";
 import type { EventKind, Heartbeat, KnownModel, LastKnownReading, Lease, LeaseSpendWindow, NotifyDelivery, Observation, SpendRow, StoredObservation, Timer, HeadroomEvent } from "./types.js";
+import { confirmFreeReset } from "./free-reset.js";
 import { IDLE_WINDOW_REASON, idleContradictionReason, isInferredFailureReason, normalizeObservations } from "./engine/observation.js";
 import { appendDaemonLog } from "./logs.js";
 import { defaultPolicy, isAcceptedLaneReading, paceDecision } from "./policy.js";
@@ -710,9 +711,8 @@ export class HeadroomStore {
     // previous row, even though the legacy doubled-principal form of the same
     // meter does; the baseline lookup below checks that form on its own.
     else if (!held && stored.freshness === "fresh") { const baseline = this.freshBaseline(stored); if (baseline) this.classifyUsageDrop(baseline, stored, undefined, scheduledRolloverAt); }
-    // Independent of the window-scoped previous()/detectEvents() path above:
-    // a windowless failure is only ever closed by this separate check.
-    if (stored.freshness === "fresh") this.recoverWindowlessFailure(stored);
+    // Independent of the window-scoped previous()/detectEvents() path above.
+    if (stored.freshness === "fresh") { this.recoverWindowlessFailure(stored); confirmFreeReset((sql) => this.prepared(sql), stored); }
     if (!held && stored.freshness === "fresh") this.attributeLeaseSpend(stored);
     if (!held && stored.freshness === "fresh") this.recordSpendLedger(stored);
     if (!held && stored.freshness === "fresh") this.detectPaceProjection(stored);
@@ -1263,8 +1263,8 @@ export class HeadroomStore {
     const since = new Date(Date.parse(current.fetched_at) - 7 * 86_400_000).toISOString();
     const lookup = (meterId: string): Row | undefined => this.prepared(`SELECT * FROM observations
       WHERE meter_id = ? AND ${match.sql}
-        AND freshness = 'fresh' AND id < ? AND fetched_at >= ?
-      ORDER BY fetched_at DESC, id DESC LIMIT 1`).get(meterId, ...match.params, current.id, since);
+        AND freshness = 'fresh' AND id < ? AND fetched_at BETWEEN ? AND ?
+      ORDER BY fetched_at DESC, id DESC LIMIT 1`).get(meterId, ...match.params, current.id, since, current.fetched_at);
     const row = lookup(current.meter_id) ?? lookup(`${current.principal_id}:${current.meter_id}`);
     return row ? observationFromRow(row) : undefined;
   }
@@ -2947,22 +2947,22 @@ export class HeadroomStore {
   }
 
   /**
-   * The most recent unscheduled reset_seen event (metadata.unscheduled,
-   * issue #20) for each of the given meters, within the last
-   * UNSCHEDULED_RESET_HOURS -- what orchestrator-reads.ts's gate/plan/fill
-   * build their own `notices` from. One row per meter, not per meter+window:
-   * an orchestrator's own budgeting is per meter, and a meter with more than
-   * one unscheduled reset in range only needs the newest one named.
+   * The most recent unscheduled reset, or free reset whose window is still running
+   * (metadata.unscheduled, issue #20), for each of the given meters within the last
+   * UNSCHEDULED_RESET_HOURS -- what orchestrator-reads.ts's gate/plan/fill build their
+   * own `notices` from. One row per meter: budgeting is per meter, so only the newest
+   * is named. `windowMinutes` limits it to one window.
    */
-  recentUnscheduledResets(meterIds: string[], now = new Date()): Array<{ meter_id: string; created_at: string }> {
+  recentUnscheduledResets(meterIds: string[], now = new Date(), windowMinutes: number | null = null): Array<{ meter_id: string; created_at: string }> {
     if (!meterIds.length) return [];
     const since = new Date(now.getTime() - UNSCHEDULED_RESET_HOURS * 3_600_000).toISOString();
     const placeholders = meterIds.map(() => "?").join(",");
     const rows = this.prepared(`SELECT meter_id, MAX(created_at) AS created_at FROM events
-      WHERE kind = 'reset_seen' AND meter_id IN (${placeholders})
+      WHERE kind IN ('reset_seen', 'free_reset_used') AND meter_id IN (${placeholders})
         AND julianday(created_at) >= julianday(?)
-        AND json_extract(metadata_json, '$.unscheduled') = 1
-      GROUP BY meter_id ORDER BY meter_id ASC`).all(...meterIds, since);
+        AND json_extract(metadata_json, '$.unscheduled') = 1 AND (kind = 'reset_seen' OR julianday(json_extract(metadata_json, '$.resets_at')) > julianday(?))
+        AND json_extract(metadata_json, '$.window_minutes') IS COALESCE(?, json_extract(metadata_json, '$.window_minutes'))
+      GROUP BY meter_id ORDER BY meter_id ASC`).all(...meterIds, since, now.toISOString(), windowMinutes);
     return rows.map((row) => ({ meter_id: String(row.meter_id), created_at: String(row.created_at) }));
   }
 
