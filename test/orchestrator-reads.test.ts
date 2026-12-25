@@ -242,7 +242,6 @@ describe("HARVEST MAX with many jobs running", () => {
         poll(28 + job, at(job * 5 + 4));
         store.endLease(lease.id, `done-${job}`, false, at(job * 5 + 4));
       }
-      expect(store.learnedCostForMeter("claude-main:all", at(30))).toMatchObject({ sample_count: 6, iqr_high: 1 });
       const now = at(35);
       const startNine = () => { for (let job = 0; job < 9; job += 1) store.startLease(`busy-${job}`, "claude-main:all", 6, 3_600_000, null, at(34)); };
       startNine();
@@ -252,7 +251,7 @@ describe("HARVEST MAX with many jobs running", () => {
       expect(gate("fill")).toMatchObject({ allowed: true, reason: expect.stringContaining("the larger of reserved") });
       // Real use still counts: a job that does not fit is refused.
       expect(gate("pro_rata", 60).allowed).toBe(false);
-      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 53 } });
+      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 43 } });
       // Days from the reset, a booking counts in full again.
       store.insert(weekly(9, at(34, 30).toISOString(), "2026-09-08T12:45:00Z"));
       startNine(); // storing a reading expires these old-dated leases

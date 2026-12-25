@@ -17,11 +17,14 @@ export function harvestMax(week: Observation | undefined, withheldPercent: numbe
   return `${Math.round(left)}% of the week unused, lost in ${formatResetsIn(seconds)}`;
 }
 
-/** Active leases on a meter at what such jobs really cost: a booking is a guess, often several times
- * too high, and on a week about to be lost a wrong guess holds work back for nothing. With under
- * five finished jobs to learn from, the booking stands. */
+/** Active leases on a meter at what jobs really cost there: a booking is a guess, often several
+ * times too high, and on a week about to be lost a wrong guess holds work back for nothing. The real
+ * cost is what the shortest window used in the last hour, shared over the jobs that finished in it.
+ * With under five of those, or no measured burn, the booking stands. */
 export function leasedAtRealCost(store: HeadroomStore, leases: Lease[], meterId: string, now: Date): number {
-  const learned = leases.length ? store.learnedCostForMeter(meterId, now) : undefined;
-  const most = learned && learned.sample_count >= 5 ? Math.max(1, learned.iqr_high) : Infinity;
+  const window = leases.length ? store.latestPerWindow(meterId).filter((row) => row.quantity?.unit === "percent" && row.window?.minutes).sort((a, b) => a.window!.minutes! - b.window!.minutes!)[0] : undefined;
+  const burn = window && store.burnRateFor([window], now, 60).get(`${meterId}:${window.window!.minutes}`)?.burn_percent_per_hour;
+  const finished = typeof burn === "number" ? store.leases(meterId, false, now).filter((lease) => lease.ended_reason === "ended" && now.getTime() - Date.parse(lease.ended_at!) <= 3_600_000).length : 0;
+  const most = finished >= 5 ? Math.max(1, burn! / finished) : Infinity;
   return leases.reduce((sum, lease) => sum + Math.min(most, Math.max(0, lease.expected_percent ?? 0)), 0);
 }
