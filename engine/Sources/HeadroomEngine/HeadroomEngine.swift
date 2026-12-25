@@ -39,86 +39,12 @@ struct Observation: Codable {
     let adapter_version: String
     let upstream_schema_version: String
     let reason: String?
-    var metadata: ObservationMetadata?
-    /// Antigravity only, additive: what agy sent for this lane, so the
-    /// TypeScript lane classifier (src/antigravity-lanes.ts) can tell a
-    /// disabled or usage-unknown bucket apart from a missing one. Omitted
-    /// from the JSON when nil (every Codex row).
-    var lane: LaneFacts? = nil
-}
-
-struct LaneFacts: Codable, Equatable {
-    /// quota_summary | model_quota_fallback | availability_only
-    let payload_kind: String
-    /// "reported": the bucket was in agy's answer. "not_reported": the
-    /// engine's placeholder for a weekly lane its readiness wait never saw.
-    let bucket: String
-    /// False: the bucket carries no usable usage, so the row has no quantity.
-    let usage_known: Bool
-    /// The vendor's own disabled flag, when the quota summary exposed it.
-    let disabled: Bool?
-}
-
-/// Payload facts CodexBarCore's UsageSnapshot drops: which kind of answer
-/// agy gave, and each quota-summary bucket's disabled flag by bucket id.
-struct AntigravityPayloadFacts: Equatable {
-    var payloadKind: String
-    var disabledByBucketID: [String: Bool]
-    var modelCatalog: [CatalogModel]? = nil
-
-    /// Same vocabulary and rules as the recorder's `payload_kind`.
-    init(status: AntigravityStatusSnapshot) {
-        let input = AntigravityRecorder.input(from: status)
-        if input.isQuotaSummary {
-            payloadKind = "quota_summary"
-        } else if !input.models.isEmpty, input.models.allSatisfy({ $0.remainingFraction == nil }) {
-            payloadKind = "availability_only"
-        } else {
-            payloadKind = "model_quota_fallback"
-        }
-        // Reuse the probe's parsed models, with no extra request. Reflection
-        // drift, empty lists and invalid ids cannot become retirement evidence.
-        if input.isLocal, input.extractionErrors.isEmpty, let catalog = status.modelCatalog, !catalog.isEmpty {
-            let models = catalog.map {
-                CatalogModel(id: $0.modelId.trimmingCharacters(in: .whitespacesAndNewlines),
-                             name: $0.label.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            if models.allSatisfy({ !$0.id.isEmpty && !$0.name.isEmpty }) {
-                var seen = Set<String>()
-                modelCatalog = models.filter { seen.insert($0.id).inserted }
-            }
-        }
-        disabledByBucketID = Dictionary(input.buckets.map { ($0.bucketID, $0.disabled) }, uniquingKeysWith: { first, second in first || second })
-    }
-
-    init(payloadKind: String, disabledByBucketID: [String: Bool] = [:], modelCatalog: [CatalogModel]? = nil) {
-        self.payloadKind = payloadKind
-        self.disabledByBucketID = disabledByBucketID
-        self.modelCatalog = modelCatalog
-    }
-
-    /// Without the parsed status (tests that build a UsageSnapshot directly).
-    static func derived(from usage: UsageSnapshot) -> AntigravityPayloadFacts {
-        AntigravityPayloadFacts(payloadKind: AntigravitySnapshotWaiter.summaryWindows(in: usage).isEmpty ? "model_quota_fallback" : "quota_summary")
-    }
-}
-
-private final class PayloadFactsBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var facts: AntigravityPayloadFacts?
-    func set(_ value: AntigravityPayloadFacts) { lock.lock(); facts = value; lock.unlock() }
-    func get() -> AntigravityPayloadFacts? { lock.lock(); defer { lock.unlock() }; return facts }
-}
-
-struct CatalogModel: Codable, Equatable {
-    let id: String
-    let name: String
+    let metadata: ObservationMetadata?
 }
 
 struct ObservationMetadata: Codable {
     let plan: String?
     let free_resets_available: Int?
-    var model_catalog: [CatalogModel]? = nil
 }
 
 struct ResponseShape: Codable {
@@ -213,7 +139,6 @@ struct HeadroomEngine {
             do {
                 switch principal.vendor {
                 case "codex": output += try await codex(principal)
-                case "antigravity": output += try await antigravity(principal)
                 default: throw EngineError.unsupportedVendor
                 }
             } catch {
@@ -234,9 +159,6 @@ struct HeadroomEngine {
                     environment["CODEX_HOME"] = principal.location
                     let snapshot = try await UsageFetcher(environment: environment).loadLatestCLIAccountSnapshot()
                     output.append(ResponseShape(principal_id: principal.id, vendor: principal.vendor, shape: codexShape(snapshot), error: nil))
-                case "antigravity":
-                    let snapshot = try await antigravitySnapshot(principal)
-                    output.append(ResponseShape(principal_id: principal.id, vendor: principal.vendor, shape: antigravityShape(snapshot.usage), error: nil))
                 default: throw EngineError.unsupportedVendor
                 }
             } catch {
@@ -254,26 +176,6 @@ struct HeadroomEngine {
             shape += ["$.usage.primary: \(usage.primary == nil ? "null" : "object")", "$.usage.secondary: \(usage.secondary == nil ? "null" : "object")", "$.usage.extraRateWindows: array[\(usage.extraRateWindows?.count ?? 0)]"]
         }
         return shape
-    }
-
-    /// Structural diagnostics for the normalized snapshot, deliberately omitting
-    /// quota values and reset timestamps. The named quota-summary windows are
-    /// the exact rows received by the engine, unlike the primary/secondary UI
-    /// representatives which can collapse multiple cadences into one bar.
-    static func antigravityShape(_ usage: UsageSnapshot) -> [String] {
-        let named = AntigravitySnapshotWaiter.summaryWindows(in: usage)
-        let windows: [(title: String, id: String, window: RateWindow)] = if named.isEmpty {
-            [("Gemini", "none", usage.primary), ("Claude/GPT", "none", usage.secondary)]
-                .compactMap { title, id, window in window.map { (title, id, $0) } }
-        } else {
-            named.map { ($0.title, $0.id, $0.window) }
-        }
-        return ["$: object", "$.windows: array[\(windows.count)]"]
-            + windows.enumerated().map { index, row in
-                let minutes = row.window.windowMinutes.map(String.init) ?? "null"
-                let reset = row.window.resetsAt == nil ? "absent" : "present"
-                return "$.windows[\(index)]: title=\(row.title), id=\(row.id), minutes=\(minutes), resets_at=\(reset)"
-            }
     }
 
     static func shapeKind(_ value: Any) -> String {
@@ -312,127 +214,20 @@ struct HeadroomEngine {
         return observations
     }
 
-    static func antigravity(_ principal: Principal) async throws -> [Observation] {
-        let box = PayloadFactsBox()
-        let snapshot = try await antigravitySnapshot(principal, observeStatus: { box.set(AntigravityPayloadFacts(status: $0)) })
-        let observations = antigravityWindows(principal, usage: snapshot.usage, facts: box.get())
-        guard !observations.isEmpty else { throw EngineError.noUsage }
-        return observations
-    }
-
-    static func antigravitySnapshot(_ principal: Principal, observeStatus: @escaping @Sendable (AntigravityStatusSnapshot) -> Void = { _ in }) async throws -> AntigravitySnapshotFetch {
-        do {
-            // This is a user-owned local server (app, IDE, or `agy`). It is
-            // already reachable, but its quota summary can still be warming.
-            // 15s (10 attempts at this cadence) was too tight while agy was
-            // busy: the weekly lane routinely missed that window and this
-            // observed as a spurious source_failed a poll or two before agy
-            // caught up on its own. 30s roughly doubles the retry budget
-            // without materially lengthening a poll that is already bounded
-            // by the TS caller's own 90s exec timeout.
-            return try await AntigravitySnapshotWaiter.wait(
-                timeout: 30,
-                pollNanoseconds: 1_500_000_000,
-                fetch: { remaining in
-                    let status = try await AntigravityStatusProbe(timeout: min(8, remaining)).fetch()
-                    let fetch = try AntigravitySnapshotFetch(status: status)
-                    observeStatus(status)
-                    return fetch
-                })
-        } catch AntigravityStatusProbeError.notRunning {
-            // The TypeScript daemon owns the one long-lived agy PTY. A direct
-            // engine invocation must not create a competing cold session: the
-            // CLI one-shot uses the remote OAuth source instead.
-            throw AntigravityStatusProbeError.notRunning
-        }
-    }
-
-    static let quotaSummaryIDPrefix = "antigravity-quota-summary-"
-
-    static func antigravityWindows(_ principal: Principal, usage: UsageSnapshot, facts: AntigravityPayloadFacts? = nil) -> [Observation] {
-        let source = "local:antigravity:warm"
-        let summaryWindows = AntigravitySnapshotWaiter.summaryWindows(in: usage)
-        let facts = facts ?? .derived(from: usage)
-        // The summary windows come from CodexBarCore's public snapshot; the
-        // reflected facts only refine the no-summary case, so upstream drift
-        // in the reflection can never demote a real quota summary.
-        let kind = !summaryWindows.isEmpty ? "quota_summary" : facts.payloadKind == "availability_only" ? "availability_only" : "model_quota_fallback"
-        var output: [Observation] = []
-
-        if summaryWindows.isEmpty {
-            // No quota summary: per-model representatives only. Without any
-            // fraction (availability only) their percent is not usage.
-            let lane = LaneFacts(payload_kind: kind, bucket: "reported", usage_known: kind != "availability_only", disabled: nil)
-            output += windows(principal, meter: "gemini", windows: [usage.primary], source: source, kind: AntigravitySnapshotWaiter.kind(for:), lane: lane)
-            output += windows(principal, meter: "claude-gpt", windows: [usage.secondary], source: source, kind: AntigravitySnapshotWaiter.kind(for:), lane: lane)
-        } else {
-            for named in summaryWindows {
-                guard let meter = AntigravitySnapshotWaiter.meter(for: named) else { continue }
-                let bucketID = named.id.hasPrefix(quotaSummaryIDPrefix) ? String(named.id.dropFirst(quotaSummaryIDPrefix.count)) : named.id
-                let disabled = facts.disabledByBucketID[bucketID]
-                if named.usageKnown {
-                    output += windows(principal, meter: meter, windows: [named.window], source: source, kind: AntigravitySnapshotWaiter.kind(for:),
-                                      lane: LaneFacts(payload_kind: kind, bucket: "reported", usage_known: true, disabled: disabled))
-                } else {
-                    // Disabled or fraction-less: emitted with its state rather
-                    // than dropped, and without the placeholder percent
-                    // CodexBarCore fills in, so it can never read as capacity.
-                    output.append(unknownUsageWindow(principal, meter: meter, window: named.window, source: source,
-                                                     lane: LaneFacts(payload_kind: kind, bucket: "reported", usage_known: false, disabled: disabled)))
-                }
-            }
-        }
-
-        // A partial status payload must not allow an old weekly observation to
-        // masquerade as current. Emit the missing per-group weekly lane as a
-        // failed observation so Headroom's fail-closed status becomes UNKNOWN.
-        let presentWeeklyMeters = Set(summaryWindows
-            .filter { $0.window.windowMinutes == AntigravitySnapshotWaiter.weeklyMinutes }
-            .compactMap(AntigravitySnapshotWaiter.meter(for:)))
-        for meter in AntigravitySnapshotWaiter.expectedMeters.sorted() where !presentWeeklyMeters.contains(meter) {
-            output.append(failedWeeklyWindow(principal, meter: meter, source: source,
-                                             lane: LaneFacts(payload_kind: kind, bucket: "not_reported", usage_known: false, disabled: nil)))
-        }
-        return output.map { observation in
-            var row = observation
-            if let models = facts.modelCatalog {
-                row.metadata = ObservationMetadata(plan: nil, free_resets_available: nil, model_catalog: models)
-            }
-            return row
-        }
-    }
-
-    /// A reported bucket without usable usage: failed, no quantity, no reset.
-    static func unknownUsageWindow(_ principal: Principal, meter: String, window: RateWindow, source: String, lane: LaneFacts) -> Observation {
-        let now = iso(Date())!
-        let why = lane.disabled == true ? "bucket disabled" : "no remaining fraction"
-        return Observation(principal_id: principal.id, meter_id: "\(principal.id):\(meter)", window: Window(kind: AntigravitySnapshotWaiter.kind(for: window), minutes: window.windowMinutes, enforcement: "hard"), quantity: nil, resets_at: nil, observed_at: now, fetched_at: now, source: source, truth: "estimated", freshness: "failed", confidence: 0, adapter_version: Self.engineVersion, upstream_schema_version: Self.upstreamVersion, reason: "vendor sent this bucket without usage (\(why))", metadata: nil, lane: lane)
-    }
-
-    /// `kind` classifies a seen window's `Window.kind`. Defaults to the
-    /// legacy resetsAt-presence heuristic (still correct for Codex, which
-    /// has no fixed window-identity table). Antigravity callers pass
-    /// `AntigravitySnapshotWaiter.kind(for:)` instead, which classifies by
-    /// window duration/identity -- see that function's doc comment.
-    static func windows(_ principal: Principal, meter: String, windows: [RateWindow?], source: String, metadata: ObservationMetadata? = nil, kind: (RateWindow) -> String = { $0.resetsAt == nil ? "rolling" : "fixed" }, lane: LaneFacts? = nil) -> [Observation] {
+    static func windows(_ principal: Principal, meter: String, windows: [RateWindow?], source: String, metadata: ObservationMetadata? = nil) -> [Observation] {
         windows.compactMap { value in
             guard let value, !value.isSyntheticPlaceholder else { return nil }
-            return observation(principal, meter: meter, quantity: Quantity(used: value.usedPercent, limit: 100, remaining: value.remainingPercent, unit: "percent"), reset: value.resetsAt, observed: Date(), source: source, window: Window(kind: kind(value), minutes: value.windowMinutes, enforcement: "hard"), metadata: metadata, lane: lane)
+            return observation(principal, meter: meter, quantity: Quantity(used: value.usedPercent, limit: 100, remaining: value.remainingPercent, unit: "percent"), reset: value.resetsAt, observed: Date(), source: source, window: Window(kind: value.resetsAt == nil ? "rolling" : "fixed", minutes: value.windowMinutes, enforcement: "hard"), metadata: metadata)
         }
     }
 
-    static func observation(_ principal: Principal, meter: String, quantity: Quantity, reset: Date?, observed: Date, source: String, window: Window?, metadata: ObservationMetadata? = nil, lane: LaneFacts? = nil) -> Observation {
-        Observation(principal_id: principal.id, meter_id: "\(principal.id):\(meter)", window: window, quantity: quantity, resets_at: iso(reset), observed_at: iso(observed)!, fetched_at: iso(Date())!, source: source, truth: "official", freshness: "fresh", confidence: 1, adapter_version: Self.engineVersion, upstream_schema_version: Self.upstreamVersion, reason: nil, metadata: metadata, lane: lane)
+    static func observation(_ principal: Principal, meter: String, quantity: Quantity, reset: Date?, observed: Date, source: String, window: Window?, metadata: ObservationMetadata? = nil) -> Observation {
+        Observation(principal_id: principal.id, meter_id: "\(principal.id):\(meter)", window: window, quantity: quantity, resets_at: iso(reset), observed_at: iso(observed)!, fetched_at: iso(Date())!, source: source, truth: "official", freshness: "fresh", confidence: 1, adapter_version: Self.engineVersion, upstream_schema_version: Self.upstreamVersion, reason: nil, metadata: metadata)
     }
 
     static func notEnforcedWindow(_ principal: Principal, meter: String, minutes: Int, source: String, reason: String, metadata: ObservationMetadata? = nil) -> Observation {
         let now = iso(Date())!
         return Observation(principal_id: principal.id, meter_id: "\(principal.id):\(meter)", window: Window(kind: "rolling", minutes: minutes, enforcement: "hard"), quantity: nil, resets_at: nil, observed_at: now, fetched_at: now, source: source, truth: "official", freshness: "not_enforced", confidence: 1, adapter_version: Self.engineVersion, upstream_schema_version: Self.upstreamVersion, reason: reason, metadata: metadata)
-    }
-
-    static func failedWeeklyWindow(_ principal: Principal, meter: String, source: String, lane: LaneFacts? = nil) -> Observation {
-        let now = iso(Date())!
-        return Observation(principal_id: principal.id, meter_id: "\(principal.id):\(meter)", window: Window(kind: "fixed", minutes: AntigravitySnapshotWaiter.weeklyMinutes, enforcement: "hard"), quantity: nil, resets_at: nil, observed_at: now, fetched_at: now, source: source, truth: "estimated", freshness: "failed", confidence: 0, adapter_version: Self.engineVersion, upstream_schema_version: Self.upstreamVersion, reason: "quota summary not ready", metadata: nil, lane: lane)
     }
 
     static func failed(principal: Principal, meters: [String], error: Error) -> [Observation] {
@@ -441,7 +236,7 @@ struct HeadroomEngine {
     }
 
     static func meterNames(for vendor: String) -> [String] {
-        switch vendor { case "codex": ["main", "spark", "credits"]; case "antigravity": ["gemini", "claude-gpt"]; default: ["unknown"] }
+        switch vendor { case "codex": ["main", "spark", "credits"]; default: ["unknown"] }
     }
 
     static func safePrincipal(_ principal: Principal) -> Principal {

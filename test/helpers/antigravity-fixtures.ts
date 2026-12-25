@@ -1,8 +1,6 @@
 /**
  * Loads `observe --record` files from test/fixtures/antigravity/ and turns one
  * recorded quota summary into the payload the lane classifier receives.
- * engine/Tests/HeadroomEngineTests/AntigravityLaneFactsTests.swift reads the
- * same recorded files.
  */
 import { readFile } from "node:fs/promises";
 import type { AntigravityMeter, AntigravityPayload } from "../../src/antigravity-lanes.js";
