@@ -32,7 +32,8 @@ import { runUninstall } from "./uninstall.js";
 import { canRouteWithLeases, parsePolicy, reserveEntryExpired, reserveFor, reserveOnCan, unknownMeterPrincipals, type CanDecision, type ReserveEntry } from "./policy.js";
 import { clearReserveEntry, parseUntil, setFreezeReservePct, upsertReserveEntry } from "./policy-configure.js";
 import { checkHostHealth, hostGuardRefusal, hostGuardWarning, readHostGuardPolicy, type HostHealth } from "./host-health.js";
-import { withPaceInfo, withStatusInfo } from "./pace.js";
+import { withPaceInfo } from "./pace.js";
+import { disabledPrincipalNames, readCurrentReadings, storedReadingPrincipals } from "./current-readings.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
 import { learnedCostText, buildCostEstimate, type CostEstimate, type LearnedCost } from "./cost.js";
 import { budgetPlanLeases, parseBudgetPlan } from "./budget-plan.js";
@@ -1080,7 +1081,7 @@ export async function observe(argv: string[]): Promise<number> {
   const principal = principalIndex >= 0 ? argv[principalIndex + 1] : undefined;
   if (argv.includes("--models")) return printModelShare(principal, argv.includes("--json"));
   const configuredAccounts = await readAccountsOrEmpty();
-  const disabledPrincipals = configuredAccounts.filter((account) => !isAccountEnabled(account) && (!principal || account.name === principal)).map((account) => account.name);
+  const disabledPrincipals = disabledPrincipalNames(configuredAccounts, principal);
   // --ttl 0 is a synonym for --refresh: both force a fresh probe through the
   // daemon's own `refresh` method (still gated by the grant marker and the
   // daemon's own vendor backoff, same as any other poll) instead of serving
@@ -1122,18 +1123,17 @@ export async function observe(argv: string[]): Promise<number> {
     cacheReadNotice();
     const store = await HeadroomStore.openReadOnly();
     try {
-      const rawObservations = store.latestPerWindow().filter((item) => (!principal || item.principal_id === principal) && configuredAccounts.some((account) => account.name === item.principal_id));
       const now = new Date();
       // Freshness/pace are computed against the CURRENT clock here, exactly
       // like every other status path: a stored row served stale here stays
       // stale, never a falsely fresh capacity reading just because it came
       // from the cache instead of a live poll.
-      observations = withStatusInfo(rawObservations, store.burnRateFor(rawObservations, now), store.lastKnownFor(rawObservations, now), policy.staleness_minutes, now);
+      observations = readCurrentReadings(store, { accounts: configuredAccounts, onlyConfigured: true, principal, stalenessMinutes: policy.staleness_minutes, now }).observations;
       failures = [];
       resetSeen = store.resetSeenFor(observations);
       freeResetUsed = store.freeResetUsedFor(observations);
       leases = store.leasesReadOnly(undefined, true, now);
-      planDowngraded = store.planDowngrades(new Set(observations.map((item) => item.principal_id)));
+      planDowngraded = store.planDowngrades(storedReadingPrincipals(store, { accounts: configuredAccounts, onlyConfigured: true, principal }));
     } finally { store.close(); }
   } else {
     // A direct read polls the configured accounts; with an empty registry
@@ -1153,13 +1153,12 @@ export async function observe(argv: string[]): Promise<number> {
       // quota result. Its own store is opened after this status store closes.
       directCatalogAccounts = (await readAccounts().catch((): Account[] => [])).filter((account): account is ProviderAccount => !isLocalAccount(account) && isAccountEnabled(account) && (!principal || account.name === principal));
       directCatalogHome = headroomHome();
-      const rawObservations = store.latestPerWindow().filter((item) => !principal || item.principal_id === principal);
       const now = new Date();
-      observations = withStatusInfo(rawObservations, store.burnRateFor(rawObservations, now), store.lastKnownFor(rawObservations, now), policy.staleness_minutes, now);
+      observations = readCurrentReadings(store, { accounts: configuredAccounts, onlyConfigured: false, principal, stalenessMinutes: policy.staleness_minutes, now }).observations;
       resetSeen = store.resetSeenFor(observations);
       freeResetUsed = store.freeResetUsedFor(observations);
       leases = store.leases(undefined, true);
-      planDowngraded = store.planDowngrades(new Set(observations.map((item) => item.principal_id)));
+      planDowngraded = store.planDowngrades(storedReadingPrincipals(store, { accounts: configuredAccounts, onlyConfigured: false, principal }));
       store.audit("cli", "observe", principal ?? null, failures.length ? "partial" : "ok");
     } finally { store.close(); }
   }

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
 import { daemonRequest, socketPath } from "./daemon.js";
-import { pollAccounts, withBackoffReasons, PROTECTED_STATUS_PATTERN } from "./collector.js";
+import { pollAccounts, PROTECTED_STATUS_PATTERN } from "./collector.js";
+import { disabledPrincipalNames, readCurrentReadings } from "./current-readings.js";
 import { readPolicy, readRouting } from "./config.js";
 import { observeLocal } from "./engine/local.js";
 import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision } from "./policy.js";
-import { withPaceInfo, withStatusInfo } from "./pace.js";
+import { withPaceInfo } from "./pace.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
 import { buildCostEstimate } from "./cost.js";
 import { parseGateNeed, type GateNeed } from "./pacing.js";
@@ -13,7 +14,6 @@ import { admitCanCost, fillFor, gateFor, pickDecidingObservation, planFor, rateL
 import { readAccounts, readAccountsOrEmpty } from "./registry.js";
 import { observationsFromUsagePaste, parseUsagePanel, resolveClaudePrincipal } from "./adapters/claude-usage-paste.js";
 import { resetSecondsRemaining, withResetsIn } from "./resets.js";
-import { withCreditsLapsed } from "./credits.js";
 import { safeError } from "./security.js";
 import { headroomVersion, staleProcessHint } from "./version.js";
 import { readInbox } from "./inbox.js";
@@ -168,12 +168,6 @@ export function serveMcp(): void {
 
 type DirectResult = Record<string, unknown>;
 
-/** The direct-MCP equivalent of daemon status: one shared served shape keeps
- * freshness, pace, last-known and reset countdowns on the same clock. */
-function withStatus(store: HeadroomStore, observations: ReturnType<HeadroomStore["latestPerWindow"]>, stalenessMinutes: number, now: Date) {
-  return withStatusInfo(observations, store.burnRateFor(observations, now), store.lastKnownFor(observations, now), stalenessMinutes, now);
-}
-
 /** `quota_status`'s additive `heartbeats`/`due_timers` fields (see
  * src/cli.ts's own `observe()`, which this mirrors): every registered
  * heartbeat, and every pending timer already at or past its own `at`. Both
@@ -196,13 +190,10 @@ export async function disabledMeterReason(meter: string): Promise<string | undef
   return principal ? disabledPrincipalReason(principal) : undefined;
 }
 
-async function statusObservations(store: HeadroomStore, observations: ReturnType<HeadroomStore["latestPerWindow"]>, stalenessMinutes: number, now: Date): Promise<{ observations: ReturnType<typeof withStatus>; disabled_principals: string[] }> {
+async function statusReadings(store: HeadroomStore, stalenessMinutes: number, now: Date, backoffUntil?: (principalId: string) => number | undefined) {
   // A direct MCP read must hide old rows exactly like daemon-backed status;
   // this configuration lookup touches neither credentials nor adapters.
-  const accounts = await readAccountsOrEmpty();
-  const disabled_principals = accounts.filter((account) => !isAccountEnabled(account)).map((account) => account.name);
-  const served = withCreditsLapsed(withStatus(store, observations.filter((item) => !disabled_principals.includes(item.principal_id)), stalenessMinutes, now), now);
-  return { observations: served, disabled_principals };
+  return readCurrentReadings(store, { accounts: await readAccountsOrEmpty(), onlyConfigured: false, stalenessMinutes, now, backoffUntil });
 }
 
 /** Exported only for tests: the MCP client that skips the daemon and reads
@@ -228,11 +219,10 @@ export async function directStatus(dependencies: DirectStatusDependencies = {}):
     const backoff = store.directPollBackoff();
     if (backoff.until > now) {
       store.audit("mcp", "status", null, "rate_limited");
-      const cached = withBackoffReasons(store.latestPerWindow(), () => backoff.until, now);
-      return { source: "direct", ...(await statusObservations(store, cached, policy.staleness_minutes, requestedAt)), failures: [], plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, requestedAt) };
+      return { source: "direct", ...(await statusReadings(store, policy.staleness_minutes, requestedAt, () => backoff.until)), failures: [], plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, requestedAt) };
     }
     if (now - backoff.lastPollAt < policy.poll_interval_minutes * 60_000) {
-      return { source: "direct", ...(await statusObservations(store, store.latestPerWindow(), policy.staleness_minutes, requestedAt)), failures: [], plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, requestedAt) };
+      return { source: "direct", ...(await statusReadings(store, policy.staleness_minutes, requestedAt)), failures: [], plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, requestedAt) };
     }
     // Same gating as the CLI's no-daemon fallback (src/cli.ts observe()):
     // without this, an MCP client polling directly (no daemon running) would
@@ -250,7 +240,7 @@ export async function directStatus(dependencies: DirectStatusDependencies = {}):
     const protectedFailure = polled.failures.some((failure) => PROTECTED_STATUS_PATTERN.test(failure));
     const failures = protectedFailure ? backoff.failures + 1 : 0;
     store.setDirectPollBackoff({ lastPollAt: responseNow, until: protectedFailure ? responseNow + Math.min(3_600_000, 60_000 * 2 ** backoff.failures) : 0, failures });
-    return { source: "direct", ...(await statusObservations(store, store.latestPerWindow(), policy.staleness_minutes, responseAt)), failures: polled.failures, plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, responseAt) };
+    return { source: "direct", ...(await statusReadings(store, policy.staleness_minutes, responseAt)), failures: polled.failures, plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, responseAt) };
   } finally { store.close(); }
 }
 
@@ -271,7 +261,7 @@ async function cacheStatus(dependencies: DirectStatusDependencies = {}): Promise
     const now = dependencies.now?.() ?? new Date();
     return {
       source: "cache", daemon: "unresponsive",
-      ...(await statusObservations(store, store.latestPerWindow(), policy.staleness_minutes, now)),
+      ...(await statusReadings(store, policy.staleness_minutes, now)),
       failures: [], plan_downgraded: store.planDowngrades()[0] ?? null,
       ...heartbeatFields(store, now),
     };
@@ -933,8 +923,7 @@ export async function handleMcp(line: string, call = daemonCall, fallback = dire
       // otherwise unreadable one fails closed (propagates, caught below as
       // an MCP tool error) rather than silently reporting "no disabled
       // accounts."
-      const accounts = await readAccountsOrEmpty();
-      const disabled_principals = accounts.filter((account) => !isAccountEnabled(account)).map((account) => account.name);
+      const disabled_principals = disabledPrincipalNames(await readAccountsOrEmpty());
       const filteredObservations = observations.filter((item) => !disabled_principals.includes(item.principal_id));
       finalResult = { observations: filteredObservations, plan_downgraded: Array.isArray(downgrade) ? downgrade[0] ?? null : null, disabled_principals, heartbeats, due_timers: dueTimers };
     }

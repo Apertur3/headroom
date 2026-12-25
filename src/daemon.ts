@@ -5,13 +5,12 @@ import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { readPolicy } from "./config.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
-import { pollAccounts, withBackoffReasons, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
+import { pollAccounts, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
+import { readCurrentReadings } from "./current-readings.js";
 import { allowEngineStarts, refuseEngineStarts, setEngineSignalCleanup, terminateEngineGroups } from "./engine/group-run.js";
 import { appendDaemonLog } from "./logs.js";
 import { canonicalizeHomeForPipe, headroomHome, joinForPlatform } from "./paths.js";
 import type { Policy } from "./policy.js";
-import { withCreditsLapsed } from "./credits.js";
-import { withStatusInfo } from "./pace.js";
 import { buildAgentLine, writeAgentLine } from "./agent-line.js"; import { experimentMarks } from "./experiment-watch.js";
 import { deliverNotifications, readNotifyConfig } from "./notify.js";
 import { checkModelAvailability } from "./model-catalog.js";
@@ -867,14 +866,12 @@ export class HeadroomDaemon {
    * built from. Disabled principals are excluded from capacity: their rows
    * are dropped before anything is computed. */
   private servedStatus(policy: Policy, now: Date): Observation[] {
-    const observations = this.store.latestPerWindow().filter((item) => this.accounts.some((account) => account.name === item.principal_id && isAccountEnabled(account)));
     // A principal currently sitting out a live vendor 429 backoff (see
     // poll()'s own backoff bookkeeping) still serves whatever it last
     // read, unchanged, except its reason: naming the real deadline this
     // backoff actually lifts at beats repeating the original failure
     // message, which only grows staler while the backoff runs.
-    const withBackoff = withBackoffReasons(observations, (id) => this.backoff.get(id)?.until ?? this.backoff.get("all")?.until, now.getTime());
-    return withCreditsLapsed(withStatusInfo(withBackoff, this.store.burnRateFor(withBackoff, now), this.store.lastKnownFor(withBackoff, now), policy.staleness_minutes, now), now);
+    return readCurrentReadings(this.store, { accounts: this.accounts, onlyConfigured: true, stalenessMinutes: policy.staleness_minutes, now, backoffUntil: (id) => this.backoff.get(id)?.until ?? this.backoff.get("all")?.until }).observations;
   }
 
   /** Rewrites line.txt and line.json (issue #149) from this poll's readings.

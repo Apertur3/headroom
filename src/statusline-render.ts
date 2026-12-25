@@ -18,7 +18,8 @@
  */
 import { readPolicy } from "./config.js";
 import { rpc, socketPath } from "./daemon.js";
-import { withEffectiveFreshness, withStatusInfo } from "./pace.js";
+import { withEffectiveFreshness } from "./pace.js";
+import { disabledPrincipalNames, readCurrentReadings } from "./current-readings.js";
 import { defaultPolicy, paceDecision, reserveFor, type Policy } from "./policy.js";
 import { readAccountsOrEmpty } from "./registry.js";
 import { formatOverdueReset, formatResetsIn, resetsIn, type ResetsIn } from "./resets.js";
@@ -314,7 +315,7 @@ export async function daemonRows(path: string, budgetMs = DAEMON_BUDGET_MS, requ
 export async function statuslineContext(profile: string, now = new Date(), budgetMs = DAEMON_BUDGET_MS): Promise<StatuslineContext> {
   const policy = await readPolicy().catch(() => defaultPolicy);
   const accounts = await readAccountsOrEmpty();
-  const disabledPrincipalIds = new Set(accounts.filter((account) => !isAccountEnabled(account)).map((account) => account.name));
+  const disabledPrincipalIds = new Set(disabledPrincipalNames(accounts));
   const principal = accounts.find((account) => isAccountEnabled(account) && !isLocalAccount(account) && account.vendor === "claude" && statuslineProfile(account.location) === profile)?.name;
   const current = <T extends { principal_id?: string; meter_id?: string }>(items: T[]): T[] => items.filter((item) => {
     const principalId = item.principal_id ?? item.meter_id?.split(":", 1)[0];
@@ -327,9 +328,8 @@ export async function statuslineContext(profile: string, now = new Date(), budge
   try {
     const store = await HeadroomStore.open();
     try {
-      const rows = current(store.latestPerWindow());
       return {
-        observations: withStatusInfo(rows, store.burnRateFor(rows, now), store.lastKnownFor(rows, now), policy.staleness_minutes, now),
+        observations: readCurrentReadings(store, { accounts, onlyConfigured: false, stalenessMinutes: policy.staleness_minutes, now }).observations,
         leases: current(store.leases(undefined, true, now)),
         policy, ...(principal ? { principal } : {}), source: "store",
       };
