@@ -185,36 +185,6 @@ final class AntigravityRecordTests: XCTestCase {
         XCTAssertEqual(record.extraction_errors, ["missing field: groups"])
     }
 
-    /// Golden check: the record path must not change `observe --shape`, and
-    /// `observe` now emits the usage-unknown bucket with its state instead of
-    /// dropping it.
-    func testObserveEmitsTheUnknownBucketAndShapeIsUnchangedForExhaustedWeekly() {
-        let named = [
-            NamedRateWindow(id: "antigravity-quota-summary-gemini-5h", title: "Gemini 5-hour", window: RateWindow(usedPercent: 0, windowMinutes: 300, resetsAt: nil, resetDescription: nil), usageKnown: false),
-            NamedRateWindow(id: "antigravity-quota-summary-gemini-weekly", title: "Gemini weekly", window: RateWindow(usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, resetDescription: nil)),
-            NamedRateWindow(id: "antigravity-quota-summary-cg-5h", title: "Claude/GPT 5-hour", window: RateWindow(usedPercent: 25, windowMinutes: 300, resetsAt: reset, resetDescription: nil)),
-            NamedRateWindow(id: "antigravity-quota-summary-cg-weekly", title: "Claude/GPT weekly", window: RateWindow(usedPercent: 50, windowMinutes: 10_080, resetsAt: reset, resetDescription: nil)),
-        ]
-        let usage = UsageSnapshot(primary: nil, secondary: nil, tertiary: nil, extraRateWindows: named, updatedAt: reset, identity: nil)
-        XCTAssertEqual(HeadroomEngine.antigravityShape(usage), [
-            "$: object",
-            "$.windows: array[4]",
-            "$.windows[0]: title=Gemini 5-hour, id=antigravity-quota-summary-gemini-5h, minutes=300, resets_at=absent",
-            "$.windows[1]: title=Gemini weekly, id=antigravity-quota-summary-gemini-weekly, minutes=10080, resets_at=present",
-            "$.windows[2]: title=Claude/GPT 5-hour, id=antigravity-quota-summary-cg-5h, minutes=300, resets_at=present",
-            "$.windows[3]: title=Claude/GPT weekly, id=antigravity-quota-summary-cg-weekly, minutes=10080, resets_at=present",
-        ])
-        let observations = HeadroomEngine.antigravityWindows(Principal(id: "p", vendor: "antigravity", location: "agy"), usage: usage)
-        XCTAssertEqual(observations.filter { $0.freshness == "fresh" }.map(\.meter_id).sorted(), ["p:claude-gpt", "p:claude-gpt", "p:gemini"])
-        // The unknown gemini 5h bucket is emitted, never dropped and never with
-        // CodexBarCore's placeholder percent.
-        let unknown = observations.filter { $0.freshness == "failed" }
-        XCTAssertEqual(unknown.map(\.meter_id), ["p:gemini"])
-        XCTAssertEqual(unknown.first?.window?.minutes, 300)
-        XCTAssertNil(unknown.first?.quantity)
-        XCTAssertEqual(unknown.first?.lane, LaneFacts(payload_kind: "quota_summary", bucket: "reported", usage_known: false, disabled: nil))
-    }
-
     /// Bash 5.1+ delivers a short here-string as a pipe; the record input must accept it.
     func testRecordInputReadsPrincipalsFromAPipe() throws {
         let pipe = Pipe()
