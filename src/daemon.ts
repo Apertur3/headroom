@@ -331,14 +331,12 @@ export class HeadroomDaemon {
       poll: (principal, forced) => this.poll(principal, forced),
       servedStatus: (policy, now) => this.servedStatus(policy, now),
       auditQuietly: (caller, method, subject, outcome) => this.auditQuietly(caller, method, subject, outcome),
-      health: async () => ({
-        state: this.stopping ? "stopping" : "running",
-        socket: this.path,
+      health: () => {
+        const state = this.stopping ? "stopping" : "running";
         // Lets install-service tell a daemon an older install started (after an in-place upgrade) from a current one.
-        version: this.startedVersion ?? await headroomVersion(),
-        in_flight: this.inFlight.size,
-        backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })),
-      }),
+        const build = (version: string) => ({ state, socket: this.path, version, in_flight: this.inFlight.size, backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })) });
+        return this.startedVersion !== undefined ? build(this.startedVersion) : headroomVersion().then(build);
+      },
     };
   }
 
@@ -693,7 +691,8 @@ export class HeadroomDaemon {
     }
     if (this.stopping && request.method !== "health") return finish(rpcError(request.id, -32000, "Headroom daemon is stopping"));
     try {
-      const outcome = await dispatchDaemonRpc(request.method, params, caller, this.rpcContext);
+      const dispatched = dispatchDaemonRpc(request.method, params, caller, this.rpcContext);
+      const outcome = dispatched instanceof Promise ? await dispatched : dispatched;
       if (!outcome.ok) return reject(outcome.code, outcome.message, outcome.subject);
       // health remains available during shutdown so callers can distinguish
       // a draining daemon from a dead socket; its informational audit must
