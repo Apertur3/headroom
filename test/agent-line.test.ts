@@ -77,6 +77,11 @@ describe("buildAgentLine", () => {
     const strict = buildAgentLine([...crowd, ...heldBack], defaultPolicy, [], NOW).line;
     expect(strict).toMatch(/^\[Headroom\] HARVEST MAX/);
     for (const name of ["claude-main", "claude-work", "codex-main"]) expect(strict).toMatch(new RegExp(`${name} wk 9\\d% used \\(\\+\\d%/h\\) FREEZE`));
+    const five = [...heldBack, reading("kimi-main", "main", 10_080, 95, { burn_percent_per_hour: 2 }), reading("cursor-main", "main", 10_080, 97, { burn_percent_per_hour: 2 })];
+    const tight = buildAgentLine([crowd[0]!, ...five], defaultPolicy, [], NOW).line;
+    expect(tight).toMatch(/^\[Headroom\] HARVEST MAX antigravity-a:gemini: 97% of the week unused, lost in 1h 36m · /);
+    for (const name of ["claude-main", "claude-work", "codex-main", "kimi-main", "cursor-main"]) expect(tight).toContain(`${name} FREEZE`);
+    expect(tight.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
   });
 

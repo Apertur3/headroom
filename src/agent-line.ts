@@ -189,7 +189,8 @@ function spareWeekSegments(weeks: Observation[], maxMeters: ReadonlyMap<string, 
   });
 }
 
-function segment(account: AgentLineAccount): string {
+function segment(account: AgentLineAccount, short = false): string {
+  if (short) return `${account.name} ${account.state}`;
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
   const burnText = burn === null || burn === undefined ? "" : ` (${burn >= 0 ? "+" : ""}${formatRatePercent(burn)})`;
@@ -202,9 +203,9 @@ function segment(account: AgentLineAccount): string {
 
 /** Joins the account segments, most constrained first, dropping from the end
  * past MAX_LINE_CHARS and naming how many were left out. */
-function joinLine(accounts: AgentLineAccount[], extra: string[] = [], lead: string[] = []): string {
+function joinLine(accounts: AgentLineAccount[], extra: string[] = [], lead: string[] = [], short = false): string {
   if (!accounts.length && !extra.length && !lead.length) return `${PREFIX} no accounts with a quota reading`;
-  const segments = [...lead, ...accounts.map(segment), ...extra];
+  const segments = [...lead, ...accounts.map((account) => segment(account, short)), ...extra];
   let kept = segments.length;
   const render = (count: number): string => `${PREFIX} ${segments.slice(0, count).join(SEPARATOR)}${count < segments.length ? `${SEPARATOR}+${segments.length - count} more` : ""}`;
   while (kept > 1 && render(kept).length > MAX_LINE_CHARS) kept -= 1;
@@ -244,11 +245,11 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   const listed = accounts.filter((account) => !maxMeters.has(account.meter ?? ""));
   const spare = spareWeekSegments(weeks, maxMeters, policy, freeResets);
   const extra = [...marks, ...unconfirmed.map((item) => item.text)];
-  const lineWith = (leads: number): string => joinLine(listed, [...spare.slice(leads), ...extra], [...spare.slice(0, leads), ...expiringCreditSegments(rows, now)]);
-  // Two lead, or one when two would push an account to hold back past the length cap.
+  const lineWith = (leads: number, short = false): string => joinLine(listed, [...spare.slice(leads), ...extra], [...spare.slice(0, leads), ...expiringCreditSegments(rows, now)], short);
+  // Two lead, or one when two would push an account to hold back past the length cap. When even
+  // one does, accounts shrink to name and state, so neither side of the news is lost.
   const heldBack = listed.filter((account) => account.state === "FREEZE" || account.state === "CONSERVE").at(-1);
-  const two = lineWith(2);
-  const line = heldBack && !two.includes(segment(heldBack)) ? lineWith(1) : two;
+  const line = !heldBack ? lineWith(2) : [lineWith(2), lineWith(1)].find((text) => text.includes(segment(heldBack))) ?? (spare.length ? lineWith(1, true) : lineWith(0));
   return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line, accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
