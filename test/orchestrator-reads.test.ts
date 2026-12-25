@@ -188,6 +188,26 @@ describe("gateFor: plain reserve and plan-line checks", () => {
   });
 });
 
+describe("HARVEST MAX", () => {
+  it("turns even pacing off and says so when a mostly unused week resets within a day", async () => {
+    const store = await open();
+    try {
+      const now = new Date("2026-09-03T12:00:00Z");
+      // 5h window 2h in and 17% used; the week is 5% used and resets in 90 minutes.
+      store.insert(fiveHour(17, "2026-09-03T12:00:00Z", "2026-09-03T15:00:00Z"));
+      store.insert(weekly(5, "2026-09-03T12:00:00Z", "2026-09-03T13:30:00Z"));
+      const gate = (points: number, options = {}) => gateFor(store, [{ window: "5h", points }], "claude-main:all", 10, false, now, { owner: "lead", pacing: "even", ...options });
+      expect(gate(40)).toMatchObject({ allowed: true, notices: ["HARVEST MAX on claude-main:all: 95% of the week unused, lost in 1h 30m; even pacing is off, run as much as fits"] });
+      expect(gate(80)).toMatchObject({ allowed: false, reason: expect.stringContaining("10% reserve") });
+      expect(gate(40, { reserves: { "claude-main:all": 100 } })).toMatchObject({ allowed: false, notices: [] });
+      expect(await fillFor(store, "claude-main:all", 5, 10, now, { owner: "lead", pacing: "even" })).toMatchObject({ allowance_basis: "full", lanes: { lanes: 15 }, notices: [expect.stringContaining("HARVEST MAX")] });
+      // The same usage with days to go keeps the brake on.
+      store.insert(weekly(5, "2026-09-03T12:01:00Z", "2026-09-08T13:30:00Z"));
+      expect(gate(40)).toMatchObject({ allowed: false, reason: expect.stringContaining("pro-rata"), notices: [] });
+    } finally { store.close(); }
+  });
+});
+
 describe("gateFor: even pacing (pro-rata line + burst)", () => {
   it("refuses a burst: twelve lanes spiking a window from 1% to 23% inside 10 minutes, far ahead of a 4 pts/h plan", async () => {
     const store = await open();

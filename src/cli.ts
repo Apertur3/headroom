@@ -1108,7 +1108,7 @@ async function run(argv: string[]): Promise<number> {
       return 2;
     }
     leases = admitted.leases;
-    if (flags.includes("--json")) console.log(JSON.stringify(withContract({ gate: decision, lease_id: leases[0]?.id ?? null, host })));
+    if (!flags.includes("--json")) decision.notices.forEach((notice) => console.error(clean(notice))); else console.log(JSON.stringify(withContract({ gate: decision, lease_id: leases[0]?.id ?? null, host })));
   } finally { store.close(); }
   let child: ReturnType<typeof spawn>;
   try { child = spawn(command[0], command.slice(1), { stdio: ["inherit", "pipe", "pipe"], env: process.env }); }
@@ -1377,7 +1377,7 @@ async function gate(argv: string[]): Promise<number> {
   // status/rate/plan/fill do, rather than as a plain "NO".
   if (result.unknown) { console.log(clean(`${targetLabel}  UNKNOWN (${result.reason})`)); return result.allowed ? 0 : 2; }
   const lanesRemaining = result.lanes_remaining_for_class !== undefined ? ` (${result.lanes_remaining_for_class === null ? "lane count unknown for " + actionClass : `${result.lanes_remaining_for_class} more ${actionClass} fit`})` : "";
-  console.log(clean(`${result.allowed ? "YES" : "NO"} ${targetLabel} (${result.reason})${lanesRemaining}`));
+  console.log([`${result.allowed ? "YES" : "NO"} ${targetLabel} (${result.reason})${lanesRemaining}`, ...(result.notices ?? [])].map(clean).join("\n"));
   return result.allowed ? 0 : 2;
 }
 
@@ -1465,7 +1465,7 @@ async function fill(argv: string[]): Promise<number> {
   const timeLeft = result.resets_in_seconds === null ? "?" : formatResetsIn(result.resets_in_seconds);
   if (result.lanes) console.log(`${result.meter}  ${result.window_used} window  ${result.lanes.lanes} lanes, ${result.lanes.points_used.toFixed(1)}% used, time left ${timeLeft} (${result.lanes.reason})`);
   else console.log(`${result.meter}  ${result.window_used} window  lanes unknown (${result.lanes_error}); time left ${timeLeft}`);
-  for (const item of result.classes as FillClassFit[]) console.log(`  ${item.action_class}: ${item.percent} pts, ${item.duration_minutes} min, fits ${item.fits}x`);
+  for (const text of [...(result.classes as FillClassFit[]).map((item) => `  ${item.action_class}: ${item.percent} pts, ${item.duration_minutes} min, fits ${item.fits}x`), ...(result.notices ?? [])]) console.log(clean(text));
   return result.lanes && result.lanes.lanes > 0 ? 0 : 2;
 }
 

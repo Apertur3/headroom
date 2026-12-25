@@ -19,6 +19,7 @@ import { isMoneyCredit } from "./cost.js";
 import { creditsLapsed, isCurrentBankedResetObservation } from "./credits.js";
 import { headroomHome } from "./paths.js";
 import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, reserveFor, type Policy } from "./policy.js";
+import { harvestMax } from "./harvest-max.js";
 import { formatResetsIn, servedResetsIn } from "./resets.js";
 import { formatRatePercent, labelForMinutes, shortMeter } from "./status-view.js";
 import type { Observation, PaceState } from "./types.js";
@@ -164,23 +165,20 @@ function expiringCreditSegments(rows: Observation[], now: Date): string[] {
   });
 }
 
-/** Flags a weekly window with much left that is about to be lost, or that just got a free
- * reset. Accounts are listed most constrained first, so these are the ones the length cap
- * would drop; they lead the line instead. A policy reserve does not count as spare. */
+/** HARVEST MAX (see harvest-max.ts), or a week that just got a free reset. Accounts are listed
+ * most constrained first, so these are the ones the length cap would drop; they lead the line
+ * instead, soonest reset first. */
 function spareWeekSegments(rows: Observation[], policy: Policy, freeResets: (meters: string[]) => string[], now: Date): string[] {
-  const freeResetMeters = new Set(freeResets([...new Set(rows.map((item) => item.meter_id))]));
-  return rows.filter((item) => isCandidate(item) && item.freshness === "fresh" && item.quantity?.unit === "percent" && item.window?.minutes === 10_080 && !item.metadata?.exhausted)
-    .map((item) => ({ item, hours: item.resets_at ? (Date.parse(item.resets_at) - now.getTime()) / 3_600_000 : Number.NaN }))
-    .filter(({ hours }) => hours > 0)
-    .sort((a, b) => a.hours - b.hours)
-    .flatMap(({ item, hours }) => {
-      const left = 100 - item.quantity!.used;
-      const spare = left - reserveFor(policy.reserve, item.meter_id);
-      const lost = spare - Math.max(0, item.burn_percent_per_hour ?? 0) * hours;
-      const name = sanitizeName(item.meter_id.replace(/:(?:all|main)$/, ""));
-      if (hours <= 24 && lost >= 25) return [`${name} ${Math.round(left)}% of the week unused, lost in ${formatResetsIn(hours * 3600)}`];
-      return freeResetMeters.has(item.meter_id) && spare >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
-    });
+  const weeks = rows.filter((item) => isCandidate(item) && item.freshness === "fresh" && item.quantity?.unit === "percent" && item.window?.minutes === 10_080 && Date.parse(item.resets_at ?? "") > now.getTime());
+  const freeResetMeters = new Set(weeks.length ? freeResets([...new Set(weeks.map((item) => item.meter_id))]) : []);
+  return weeks.sort((a, b) => Date.parse(a.resets_at!) - Date.parse(b.resets_at!)).flatMap((item) => {
+    const name = sanitizeName(item.meter_id.replace(/:(?:all|main)$/, ""));
+    const reserve = reserveFor(policy.reserve, item.meter_id);
+    const max = harvestMax(item, reserve, now);
+    if (max) return [`HARVEST MAX ${name}: ${max}`];
+    const left = 100 - item.quantity!.used;
+    return freeResetMeters.has(item.meter_id) && left - reserve >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
+  });
 }
 
 function segment(account: AgentLineAccount): string {

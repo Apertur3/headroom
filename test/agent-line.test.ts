@@ -52,12 +52,14 @@ describe("buildAgentLine", () => {
     const spare = reading("antigravity-2", "gemini", 10_080, 3, { resets_at: soon, burn_percent_per_hour: 2 });
     const line = (rows: Observation[], free: string[] = []) => buildAgentLine(rows, defaultPolicy, [...names, "antigravity-2"], NOW, [], () => free).line;
     const full = line([...busy, spare]);
-    expect(full).toMatch(/^\[Headroom\] antigravity-2:gemini 97% of the week unused, lost in 1h 36m · /);
+    expect(full).toMatch(/^\[Headroom\] HARVEST MAX antigravity-2:gemini: 97% of the week unused, lost in 1h 36m · /);
     expect(full.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
-    // Nearly used up, already being spent fast enough, stale, or days away: nothing to say.
-    for (const row of [{ ...spare, quantity: { used: 80, limit: 100, remaining: 20, unit: "percent" } }, { ...spare, burn_percent_per_hour: 60 }, { ...spare, freshness: "stale" }, reading("antigravity-2", "gemini", 10_080, 3)] as Observation[])
+    // Nearly used up, stale, or days away: nothing to say.
+    for (const row of [{ ...spare, quantity: { used: 80, limit: 100, remaining: 20, unit: "percent" } }, { ...spare, freshness: "stale" }, reading("antigravity-2", "gemini", 10_080, 3)] as Observation[])
       expect(line([...busy, row])).not.toMatch(/of the week/);
     expect(buildAgentLine([spare], { ...defaultPolicy, reserve: { "antigravity-2:gemini": 100 } }, ["antigravity-2"], NOW).line).not.toMatch(/of the week/);
+    expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 12 * 3_600_000).toISOString() }])).toMatch(/HARVEST MAX/);
+    expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 25 * 3_600_000).toISOString() }])).not.toMatch(/HARVEST MAX/);
     expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
   });
 

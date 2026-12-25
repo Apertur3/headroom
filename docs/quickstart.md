@@ -407,7 +407,8 @@ work and to treat UNKNOWN as no capacity, the same rule this file just described
 
 The daemon writes one line after every poll to `~/.headroom/line.txt` (and `line.json`): the
 binding window per account, its pace state, the burn per hour, the time to reset and any Codex free
-resets. A stale or failed reading makes that account UNKNOWN, never a number.
+resets. A stale or failed reading makes that account UNKNOWN, never a number. A week with 25% or more
+unused that resets within 24 hours leads the line as `HARVEST MAX`: what is left is lost at the reset.
 
 ```sh
 headroom line                          # print it; STALE (<age> ago) when older than two poll intervals
