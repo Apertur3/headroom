@@ -861,7 +861,7 @@ async function fillForCore(store: HeadroomStore, meter: string, laneCostOverride
   const routing = await readRouting();
   const costs = Object.fromEntries(Object.entries(routing.costs).map(([actionClass, cost]) => {
     const classLearned = store.learnedCost(actionClass)[0];
-    return [actionClass, { percent: classLearned ? classLearned.median_percent : cost.percent, duration_minutes: cost.duration_minutes }];
+    return [actionClass, { percent: classLearned ? Math.max(1, classLearned.median_percent) : cost.percent, duration_minutes: cost.duration_minutes }];
   }));
   const remainingPercent = Math.max(0, 100 - used5hForLanes) - 5; // same 5-point safety margin as the lane count
   const remainingMinutes = secondsLeft === null ? 0 : secondsLeft / 60;

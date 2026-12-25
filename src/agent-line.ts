@@ -246,10 +246,11 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   const spare = spareWeekSegments(weeks, maxMeters, policy, freeResets);
   const extra = [...marks, ...unconfirmed.map((item) => item.text)];
   const lineWith = (leads: number, short = false): string => joinLine(listed, [...spare.slice(leads), ...extra], [...spare.slice(0, leads), ...expiringCreditSegments(rows, now)], short);
-  // Two lead, or one when two would push an account to hold back past the length cap. When even
-  // one does, accounts shrink to name and state, so neither side of the news is lost.
+  // Two lead, fewer when they would push an account to hold back past the length cap; accounts
+  // shrink to name and state before the last lead gives way.
   const heldBack = listed.filter((account) => account.state === "FREEZE" || account.state === "CONSERVE").at(-1);
-  const line = !heldBack ? lineWith(2) : [lineWith(2), lineWith(1)].find((text) => text.includes(segment(heldBack))) ?? (spare.length ? lineWith(1, true) : lineWith(0));
+  const options = ([[2, false], [1, false], [1, true], [0, true]] as const).map(([leads, short]) => ({ text: lineWith(leads, short), short }));
+  const line = (options.find(({ text, short }) => !heldBack || text.includes(segment(heldBack, short))) ?? options[2]!).text;
   return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line, accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 

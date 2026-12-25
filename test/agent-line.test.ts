@@ -82,6 +82,9 @@ describe("buildAgentLine", () => {
     expect(tight).toMatch(/^\[Headroom\] HARVEST MAX antigravity-a:gemini: 97% of the week unused, lost in 1h 36m · /);
     for (const name of ["claude-main", "claude-work", "codex-main", "kimi-main", "cursor-main"]) expect(tight).toContain(`${name} FREEZE`);
     expect(tight.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    // Without a HARVEST MAX too, six accounts to hold back all stay readable.
+    const six = buildAgentLine([...five, reading("codex-work", "main", 10_080, 95, { burn_percent_per_hour: 2 })], defaultPolicy, [], NOW).line;
+    expect(six.match(/FREEZE/g)).toHaveLength(6);
     expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
   });
 

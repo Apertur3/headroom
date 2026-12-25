@@ -17,14 +17,38 @@ export function harvestMax(week: Observation | undefined, withheldPercent: numbe
   return `${Math.round(left)}% of the week unused, lost in ${formatResetsIn(seconds)}`;
 }
 
-/** Active leases on a meter at what jobs really cost there: a booking is a guess, often several
- * times too high, and on a week about to be lost a wrong guess holds work back for nothing. The real
- * cost is what the shortest window used in the last hour, shared over the jobs that finished in it.
- * With under five of those, or no measured burn, the booking stands. */
+const HOUR_MS = 3_600_000;
+const MIN_FINISHED_JOBS = 5;
+
+/** How much of their bookings the jobs that finished in the last hour really used, 0 to 1, or 1
+ * when that is not known well enough. Every rise of the shortest window since the first of them
+ * started counts, other work's too, so a reset, a pause or a second source can only make jobs look
+ * dearer, never cheaper. Runs under two minutes are left out: a failed start costs nothing. */
+function usedShareOfBookings(store: HeadroomStore, meterId: string, now: Date): number {
+  const minutes = store.latestPerWindow(meterId).flatMap((row) => row.quantity?.unit === "percent" && row.window?.minutes ? [row.window.minutes] : []).sort((a, b) => a - b)[0];
+  const jobs = store.leases(meterId, false, now).filter((lease) => lease.ended_reason === "ended" && (lease.expected_percent ?? 0) > 0)
+    .map((lease) => ({ start: Date.parse(lease.started_at), end: Date.parse(lease.ended_at!), booked: lease.expected_percent! }))
+    .filter((job) => now.getTime() - job.end <= HOUR_MS && job.end - job.start >= 120_000);
+  if (minutes === undefined || jobs.length < MIN_FINISHED_JOBS) return 1;
+  const bySource = new Map<string, { at: number; used: number }[]>();
+  for (const row of store.history(meterId, new Date(Math.min(...jobs.map((job) => job.start)) - HOUR_MS).toISOString())) {
+    if (row.window?.minutes !== minutes || row.freshness !== "fresh" || row.quantity?.unit !== "percent" || row.metadata?.exhausted) continue;
+    bySource.set(row.source, [...(bySource.get(row.source) ?? []), { at: Date.parse(row.fetched_at), used: row.quantity.used }]);
+  }
+  const shares = [...bySource.values()].flatMap((rows) => {
+    const seen = jobs.filter((job) => job.end <= rows.at(-1)!.at);
+    const from = rows.filter((row) => row.at <= Math.min(...seen.map((job) => job.start))).length - 1;
+    if (seen.length < MIN_FINISHED_JOBS || from < 0) return [];
+    const used = rows.slice(from + 1).reduce((sum, row, index) => sum + Math.max(0, row.used - rows[from + index]!.used), 0);
+    return [used / seen.reduce((sum, job) => sum + job.booked, 0)];
+  });
+  return shares.length ? Math.min(1, Math.max(...shares)) : 1;
+}
+
+/** Active leases on a meter in HARVEST MAX. A booking is a guess, often several times too high, and
+ * on a week about to be lost a wrong guess holds work back for nothing. So a booking counts at twice
+ * the share that finished jobs really used of theirs, and never at more than it booked. */
 export function leasedAtRealCost(store: HeadroomStore, leases: Lease[], meterId: string, now: Date): number {
-  const window = leases.length ? store.latestPerWindow(meterId).filter((row) => row.quantity?.unit === "percent" && row.window?.minutes).sort((a, b) => a.window!.minutes! - b.window!.minutes!)[0] : undefined;
-  const burn = window && store.burnRateFor([window], now, 60).get(`${meterId}:${window.window!.minutes}`)?.burn_percent_per_hour;
-  const finished = typeof burn === "number" ? store.leases(meterId, false, now).filter((lease) => lease.ended_reason === "ended" && now.getTime() - Date.parse(lease.ended_at!) <= 3_600_000).length : 0;
-  const most = finished >= 5 ? Math.max(1, burn! / finished) : Infinity;
-  return leases.reduce((sum, lease) => sum + Math.min(most, Math.max(0, lease.expected_percent ?? 0)), 0);
+  const booked = leases.reduce((sum, lease) => sum + Math.max(0, lease.expected_percent ?? 0), 0);
+  return booked ? booked * Math.min(1, 2 * usedShareOfBookings(store, meterId, now)) : 0;
 }

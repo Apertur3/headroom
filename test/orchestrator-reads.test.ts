@@ -2,10 +2,11 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { leasedAtRealCost } from "../src/harvest-max.js";
 import { admitCanCost, fillFor, gateFor, planFor, rateLines } from "../src/orchestrator-reads.js";
 import { defaultPolicy, type ReserveEntry } from "../src/policy.js";
 import { HeadroomStore } from "../src/store.js";
-import type { Observation } from "../src/types.js";
+import type { Lease, Observation } from "../src/types.js";
 import { fiveHour, useTemporary, weekly } from "./helpers/common.js";
 
 const temporary = useTemporary();
@@ -246,18 +247,46 @@ describe("HARVEST MAX with many jobs running", () => {
       const startNine = () => { for (let job = 0; job < 9; job += 1) store.startLease(`busy-${job}`, "claude-main:all", 6, 3_600_000, null, at(34)); };
       startNine();
       const gate = (allowance: "pro_rata" | "fill", points = 5) => gateFor(store, [{ window: "5h", points }], "claude-main:all", 10, false, now, { owner: "next", pacing: "even", allowance, durationMinutes: 40 });
-      // 33 used + 54 booked + 5 would pass the 90 cap; the nine really take about 9.
+      // 33 used + 54 booked + 5 would pass the 90 cap; six jobs used 6 of the 36 they booked, so the nine count as 18.
       expect(gate("pro_rata")).toMatchObject({ allowed: true, notices: [expect.stringContaining("HARVEST MAX")] });
       expect(gate("fill")).toMatchObject({ allowed: true, reason: expect.stringContaining("the larger of reserved") });
       // Real use still counts: a job that does not fit is refused.
       expect(gate("pro_rata", 60).allowed).toBe(false);
-      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 43 } });
+      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 44 } });
       // Days from the reset, a booking counts in full again.
       store.insert(weekly(9, at(34, 30).toISOString(), "2026-09-08T12:45:00Z"));
       startNine(); // storing a reading expires these old-dated leases
       expect(gate("pro_rata")).toMatchObject({ allowed: false, reason: expect.stringContaining("54.0% already leased") });
     } finally { store.close(); }
   });
+});
+
+describe("leasedAtRealCost", () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 8, 3, 10, minute));
+  const nine = Array.from({ length: 9 }, () => ({ expected_percent: 10 })) as Lease[];
+  type Poll = [minute: number, used: number, overrides?: Partial<Observation>];
+  /** Six jobs, each booked at 10, from minute 0 to 30. */
+  async function counted(polls: Poll[], length = 5): Promise<number> {
+    const store = await open();
+    try {
+      for (let job = 0; job < 6; job += 1) store.startLease(`j${job}`, "claude-main:all", 10, 9 * 3_600_000, null, at(job * 5));
+      for (const lease of store.leases("claude-main:all", true, at(0))) store.endLease(lease.id, lease.owner, false, new Date(Date.parse(lease.started_at) + length * 60_000));
+      for (const [minute, used, overrides] of polls) store.insert({ ...fiveHour(used, at(minute).toISOString(), minute < 50 ? "2026-09-03T10:50:00Z" : "2026-09-03T15:50:00Z"), ...overrides });
+      return leasedAtRealCost(store, nine, "claude-main:all", at(58));
+    } finally { store.close(); }
+  }
+  const light: Poll[] = [[0, 20], [15, 22], [31, 23]];
+  const heavy: Poll[] = [[0, 20], [15, 50], [31, 80]];
+  it.each<[string, number, Poll[], number?]>([
+    ["light jobs count at twice what they used", 9, light],
+    ["heavy jobs count in full", 90, heavy],
+    ["heavy jobs still do right after a window reset", 90, [...heavy, [52, 0], [57, 0]]],
+    ["heavy jobs still do after a pause", 90, [...heavy, [45, 80], [57, 80]]],
+    ["heavy jobs still do when another source takes over", 90, [...heavy, [55, 80, { source: "other" }], [57, 80, { source: "other" }]]],
+    ["bookings stand when no reading covers the start", 90, [[15, 22], [31, 23]]],
+    ["bookings stand when no reading covers the end", 90, [[0, 20], [15, 22]]],
+    ["bookings stand when the jobs only failed to start", 90, light, 1],
+  ])("%s", async (_name, points, polls, length) => { expect(await counted(polls, length)).toBeCloseTo(points); });
 });
 
 describe("gateFor: even pacing (pro-rata line + burst)", () => {
