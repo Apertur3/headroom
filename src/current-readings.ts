@@ -52,6 +52,17 @@ export function selectCurrentReadings(store: HeadroomStore, filter: CurrentReadi
   return store.latestPerWindow().filter((item) => (!principal || item.principal_id === principal) && !disabled.has(item.principal_id));
 }
 
+/** Principals with a stored latest reading in scope, including disabled principals (for plan-downgrade checks). */
+export function storedReadingPrincipals(store: HeadroomStore, filter: CurrentReadingsFilter): Set<string> {
+  const { accounts, onlyConfigured, principal } = filter;
+  const configured = onlyConfigured ? new Set(accounts.map((account) => account.name)) : undefined;
+  return new Set(
+    store.latestPerWindow()
+      .filter((item) => (!principal || item.principal_id === principal) && (!configured || configured.has(item.principal_id)))
+      .map((item) => item.principal_id),
+  );
+}
+
 /**
  * The single store read path for "current readings": picks the latest row per
  * meter window, applies the caller's configured/enabled account filter,

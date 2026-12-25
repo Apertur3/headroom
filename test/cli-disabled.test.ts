@@ -135,4 +135,34 @@ describe("disabled meter decisions", () => {
     expect(result.disabled_principals).toEqual(["claude-2"]);
     expect(result.observations).not.toEqual(expect.arrayContaining([expect.objectContaining({ principal_id: "claude-2" })]));
   });
+
+  it("keeps active plan_downgraded entries for a disabled principal with stored rows in status output", async () => {
+    const home = await mkdtemp(join(tmpdir(), "headroom-cli-disabled-downgrade-")); temporary.push(home);
+    await writeFile(join(home, "accounts.toml"), ['[[accounts]]', 'name = "codex-parked"', 'enabled = false', 'vendor = "codex"', 'location = "/fixture/.codex-parked"', 'adapter = "native-ts"', ''].join("\n"), { mode: 0o600 });
+    const store = await HeadroomStore.open(home);
+    try {
+      const base = {
+        principal_id: "codex-parked", meter_id: "codex-parked:main",
+        window: { kind: "rolling" as const, minutes: 300, enforcement: "hard" as const },
+        quantity: { used: 10, limit: 100, remaining: 90, unit: "percent" as const },
+        resets_at: null, source: "native:codex", truth: "official" as const, freshness: "fresh" as const, confidence: 1,
+        adapter_version: "test", upstream_schema_version: "test",
+      };
+      store.insert({ ...base, observed_at: "2026-09-09T13:12:00Z", fetched_at: "2026-09-09T13:12:00Z", metadata: { plan: "prolite" } });
+      store.insert({ ...base, observed_at: "2026-09-09T13:13:00Z", fetched_at: "2026-09-09T13:13:00Z", metadata: { plan: "free" } });
+    } finally { store.close(); }
+    const output: string[] = []; const log = vi.spyOn(console, "log").mockImplementation((line: string) => { output.push(line); });
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await withHeadroomHome(home, async () => {
+        expect(await main(["status", "--json"])).toBe(0);
+        expect(await main(["status", "--plain"])).toBe(0);
+      });
+    } finally { log.mockRestore(); err.mockRestore(); }
+    const json = JSON.parse(output[0]) as { observations: unknown[]; disabled_principals: string[]; plan_downgraded: { principal: string; from: string; to: string; since: string; acknowledged: boolean } | null };
+    expect(json.observations).toEqual([]);
+    expect(json.disabled_principals).toEqual(["codex-parked"]);
+    expect(json.plan_downgraded).toEqual({ principal: "codex-parked", from: "prolite", to: "free", since: "2026-09-09T13:13:00Z", acknowledged: false });
+    expect(output.slice(1).join("\n")).toContain("PLAN DOWNGRADED: codex-parked free since");
+  });
 });

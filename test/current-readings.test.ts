@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { disabledPrincipalNames, readCurrentReadings, selectCurrentReadings } from "../src/current-readings.js";
+import { disabledPrincipalNames, readCurrentReadings, selectCurrentReadings, storedReadingPrincipals } from "../src/current-readings.js";
 import { HeadroomStore } from "../src/store.js";
 import type { Account, Observation } from "../src/types.js";
 import { useTemporary } from "./helpers/common.js";
@@ -128,6 +128,23 @@ describe("current-readings", () => {
 
       const limited = result.observations.find((row) => row.meter_id === "limited:main");
       expect(limited?.reason).toMatch(/^rate limited by the vendor \(429\); backing off until \d\d:\d\d$/);
+    } finally { store.close(); }
+  });
+
+  it("includes disabled principals with stored rows in storedReadingPrincipals while keeping scope filters", async () => {
+    const store = await openTempStore("plan-downgrade-principals");
+    const now = new Date("2026-11-11T12:00:00.000Z");
+    const resetsAt = new Date(now.getTime() + 3_600_000);
+    try {
+      store.insert(percentReading("live", 10, now, resetsAt));
+      store.insert(percentReading("parked", 20, now, resetsAt));
+      store.insert(percentReading("unlisted", 30, now, resetsAt));
+      const accounts = [account("live", true), account("parked", false), account("parked-empty", false)];
+
+      expect([...storedReadingPrincipals(store, { accounts, onlyConfigured: true })].sort()).toEqual(["live", "parked"]);
+      expect([...storedReadingPrincipals(store, { accounts, onlyConfigured: true, principal: "parked" })]).toEqual(["parked"]);
+      expect([...storedReadingPrincipals(store, { accounts, onlyConfigured: false })].sort()).toEqual(["live", "parked", "unlisted"]);
+      expect([...storedReadingPrincipals(store, { accounts, onlyConfigured: false, principal: "parked" })]).toEqual(["parked"]);
     } finally { store.close(); }
   });
 });

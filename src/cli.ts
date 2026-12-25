@@ -33,7 +33,7 @@ import { canRouteWithLeases, parsePolicy, reserveEntryExpired, reserveFor, reser
 import { clearReserveEntry, parseUntil, setFreezeReservePct, upsertReserveEntry } from "./policy-configure.js";
 import { checkHostHealth, hostGuardRefusal, hostGuardWarning, readHostGuardPolicy, type HostHealth } from "./host-health.js";
 import { withPaceInfo } from "./pace.js";
-import { disabledPrincipalNames, readCurrentReadings } from "./current-readings.js";
+import { disabledPrincipalNames, readCurrentReadings, storedReadingPrincipals } from "./current-readings.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
 import { learnedCostText, buildCostEstimate, type CostEstimate, type LearnedCost } from "./cost.js";
 import { budgetPlanLeases, parseBudgetPlan } from "./budget-plan.js";
@@ -1133,7 +1133,7 @@ export async function observe(argv: string[]): Promise<number> {
       resetSeen = store.resetSeenFor(observations);
       freeResetUsed = store.freeResetUsedFor(observations);
       leases = store.leasesReadOnly(undefined, true, now);
-      planDowngraded = store.planDowngrades(new Set(observations.map((item) => item.principal_id)));
+      planDowngraded = store.planDowngrades(storedReadingPrincipals(store, { accounts: configuredAccounts, onlyConfigured: true, principal }));
     } finally { store.close(); }
   } else {
     // A direct read polls the configured accounts; with an empty registry
@@ -1158,7 +1158,7 @@ export async function observe(argv: string[]): Promise<number> {
       resetSeen = store.resetSeenFor(observations);
       freeResetUsed = store.freeResetUsedFor(observations);
       leases = store.leases(undefined, true);
-      planDowngraded = store.planDowngrades(new Set(observations.map((item) => item.principal_id)));
+      planDowngraded = store.planDowngrades(storedReadingPrincipals(store, { accounts: configuredAccounts, onlyConfigured: false, principal }));
       store.audit("cli", "observe", principal ?? null, failures.length ? "partial" : "ok");
     } finally { store.close(); }
   }
