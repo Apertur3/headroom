@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { openStoreForDecision, unresponsiveMessage, WRITE_HEALTH_TIMEOUT_MS } from "./access.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
 import { daemonRequest, socketPath } from "./daemon.js";
 import { pollAccounts, PROTECTED_STATUS_PATTERN } from "./collector.js";
@@ -474,8 +475,8 @@ async function directHeartbeat(arguments_: Record<string, unknown>): Promise<Dir
   } finally { store.close(); }
 }
 
-async function directLeases(): Promise<DirectResult> {
-  const store = await HeadroomStore.open();
+async function directLeases(daemonBusy = false): Promise<DirectResult> {
+  const { store } = await openStoreForDecision(daemonBusy);
   try { return { source: "direct", leases: store.leases(undefined, true) }; } finally { store.close(); }
 }
 
@@ -541,7 +542,7 @@ async function directInbox(session: unknown, since: unknown): Promise<DirectResu
   return { source: "direct", ...result };
 }
 
-async function directPlan(meter: unknown, reservePercent: unknown, need: unknown, targetPoints: unknown): Promise<DirectResult> {
+async function directPlan(meter: unknown, reservePercent: unknown, need: unknown, targetPoints: unknown, daemonBusy = false): Promise<DirectResult> {
   if (typeof meter !== "string" || !meter) throw new Error("meter is required");
   const disabled = await disabledMeterReason(meter);
   // Same documented { meter, error, notices } failure shape `plan` always
@@ -550,7 +551,7 @@ async function directPlan(meter: unknown, reservePercent: unknown, need: unknown
   if (disabled) return { source: "direct", meter, error: disabled, notices: [] };
   const policy = await readPolicy();
   const reserve = typeof reservePercent === "number" ? reservePercent : policy.freeze_reserve_pct;
-  const store = await HeadroomStore.open();
+  const { store } = await openStoreForDecision(daemonBusy);
   try { const result = planFor(store, meter, reserve, new Date(), policy.staleness_minutes, policy.reserve, typeof need === "string" ? need : undefined, typeof targetPoints === "number" ? targetPoints : undefined, policy.reserve_meta, policy.policy_mtime); store.audit("mcp", "plan", meter, "ok"); return { source: "direct", ...result }; } finally { store.close(); }
 }
 
@@ -597,7 +598,7 @@ async function directRoute(actionClass: unknown, owner: unknown, allowUnknown: u
   } finally { store.close(); }
 }
 
-async function directGate(rawNeeds: unknown, meter: unknown, usePlan: unknown, reservePercent: unknown, owner: unknown, planSharePercent: unknown, actionClass: unknown, allowance: unknown, capPercent: unknown, durationMinutes: unknown): Promise<DirectResult> {
+async function directGate(rawNeeds: unknown, meter: unknown, usePlan: unknown, reservePercent: unknown, owner: unknown, planSharePercent: unknown, actionClass: unknown, allowance: unknown, capPercent: unknown, durationMinutes: unknown, daemonBusy = false): Promise<DirectResult> {
   const needs: GateNeed[] = Array.isArray(rawNeeds) ? rawNeeds.filter((item): item is string => typeof item === "string").map((item) => parseGateNeed(item)) : [];
   if (!needs.length) throw new Error("needs is required (e.g. [\"5h:15\"])");
   const accounts = await readAccountsOrEmpty();
@@ -610,7 +611,7 @@ async function directGate(rawNeeds: unknown, meter: unknown, usePlan: unknown, r
   const policy = await readPolicy();
   const reserve = Math.max(policy.freeze_reserve_pct, typeof reservePercent === "number" ? reservePercent : policy.freeze_reserve_pct);
   const routing = typeof actionClass === "string" ? await readRouting() : undefined;
-  const store = await HeadroomStore.open();
+  const { store } = await openStoreForDecision(daemonBusy);
   try {
     const result = gateFor(store, needs, typeof meter === "string" ? meter : undefined, reserve, usePlan === true, new Date(), {
       owner: typeof owner === "string" ? owner : undefined,
@@ -629,7 +630,7 @@ async function directGate(rawNeeds: unknown, meter: unknown, usePlan: unknown, r
   } finally { store.close(); }
 }
 
-async function directFill(meter: unknown, laneCostPercent: unknown, weeklyReservePercent: unknown, owner: unknown, planSharePercent: unknown, need: unknown, actionClass: unknown, allowance: unknown, durationMinutes: unknown): Promise<DirectResult> {
+async function directFill(meter: unknown, laneCostPercent: unknown, weeklyReservePercent: unknown, owner: unknown, planSharePercent: unknown, need: unknown, actionClass: unknown, allowance: unknown, durationMinutes: unknown, daemonBusy = false): Promise<DirectResult> {
   if (typeof meter !== "string" || !meter) throw new Error("meter is required");
   const disabled = await disabledMeterReason(meter);
   if (disabled) return { source: "direct", meter, error: disabled, notices: [] };
@@ -637,7 +638,7 @@ async function directFill(meter: unknown, laneCostPercent: unknown, weeklyReserv
   const weeklyReserve = typeof weeklyReservePercent === "number" ? weeklyReservePercent : policy.freeze_reserve_pct;
   const laneCost = typeof laneCostPercent === "number" ? laneCostPercent : undefined;
   const routing = typeof actionClass === "string" ? await readRouting() : undefined;
-  const store = await HeadroomStore.open();
+  const { store } = await openStoreForDecision(daemonBusy);
   try {
     const result = await fillFor(store, meter, laneCost, weeklyReserve, new Date(), { owner: typeof owner === "string" ? owner : undefined, planSharePercent: typeof planSharePercent === "number" ? planSharePercent : undefined, actionClass: typeof actionClass === "string" ? actionClass : undefined, durationMinutes: typeof durationMinutes === "number" ? durationMinutes : routing?.costs[typeof actionClass === "string" ? actionClass : ""]?.duration_minutes, pacing: policy.pacing, allowance: allowance === "pro_rata" || allowance === "fill" ? allowance : policy.allowance, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime, needWindow: typeof need === "string" ? need : undefined });
     store.audit("mcp", "fill", meter, "ok");
@@ -664,30 +665,33 @@ async function directWait(meter: unknown): Promise<DirectResult> {
   } finally { store.close(); }
 }
 
-async function directResult(method: string, arguments_: Record<string, unknown>): Promise<DirectResult> {
+async function directResult(method: string, arguments_: Record<string, unknown>, daemonBusy = false): Promise<DirectResult> {
   if (method === "status") return directStatus();
   if (method === "can") return directCan(typeof arguments_.action_class === "string" ? arguments_.action_class : "", arguments_.allow_unknown === true, typeof arguments_.owner === "string" ? arguments_.owner : undefined, typeof arguments_.expect_percent === "number" ? arguments_.expect_percent : null, arguments_.lease === true);
   if (method === "lease_start") return directLeaseStart(arguments_);
   if (method === "heartbeat") return directHeartbeat(arguments_);
   if (method === "lease_end") return directLeaseEnd(arguments_);
-  if (method === "leases") return directLeases();
+  if (method === "leases") return directLeases(daemonBusy);
   if (method === "cost") return directCost(arguments_.action_class);
   if (method === "rate") return directRate(arguments_.meter, arguments_.minutes, arguments_.owner, arguments_.need);
   if (method === "spend") return directSpend(arguments_.meter, arguments_.owner, arguments_.since);
   if (method === "inbox") return directInbox(arguments_.session, arguments_.since);
-  if (method === "plan") return directPlan(arguments_.meter, arguments_.reserve_percent, arguments_.need, arguments_.target_points);
-  if (method === "gate") return directGate(arguments_.needs, arguments_.meter, arguments_.plan, arguments_.reserve_percent, arguments_.owner, arguments_.plan_share_percent, arguments_.action_class, arguments_.allowance, arguments_.cap_percent, arguments_.duration_minutes);
+  if (method === "plan") return directPlan(arguments_.meter, arguments_.reserve_percent, arguments_.need, arguments_.target_points, daemonBusy);
+  if (method === "gate") return directGate(arguments_.needs, arguments_.meter, arguments_.plan, arguments_.reserve_percent, arguments_.owner, arguments_.plan_share_percent, arguments_.action_class, arguments_.allowance, arguments_.cap_percent, arguments_.duration_minutes, daemonBusy);
   if (method === "wait") return directWait(arguments_.meter);
-  if (method === "fill") return directFill(arguments_.meter, arguments_.lane_cost_percent, arguments_.weekly_reserve_percent, arguments_.owner, arguments_.plan_share_percent, arguments_.need, arguments_.action_class, arguments_.allowance, arguments_.duration_minutes);
+  if (method === "fill") return directFill(arguments_.meter, arguments_.lane_cost_percent, arguments_.weekly_reserve_percent, arguments_.owner, arguments_.plan_share_percent, arguments_.need, arguments_.action_class, arguments_.allowance, arguments_.duration_minutes, daemonBusy);
   if (method === "route") return directRoute(arguments_.action_class, arguments_.owner, arguments_.allow_unknown);
   if (method === "usage_paste") return directUsagePaste(arguments_.principal, arguments_.text);
   return directEvents(arguments_.since);
 }
 
+/** Decisions a busy daemon must not hold up: the direct read, on a read-only store. */
+const STORED_DECISIONS = new Set(["plan", "gate", "fill", "leases"]);
+
 /**
  * The read-only cached counterpart of `directResult`, dispatched only for
  * the tool methods `daemonCallReadThrough` found a daemon unresponsive on
- * (see its own doc comment): `status`, `events`, `rate`, and `can` without a
+ * (see its own doc comment): `status`, `events`, `rate`, `STORED_DECISIONS`, and `can` without a
  * lease. Every other method never reaches here -- `handleMcp` only takes
  * this branch when `servedFromCache` is set, which only that eligibility
  * check ever sets.
@@ -696,6 +700,7 @@ async function cacheResult(method: string, arguments_: Record<string, unknown>):
   if (method === "status") return cacheStatus();
   if (method === "can") return cacheCan(typeof arguments_.action_class === "string" ? arguments_.action_class : "", arguments_.allow_unknown === true, typeof arguments_.owner === "string" ? arguments_.owner : undefined, typeof arguments_.expect_percent === "number" ? arguments_.expect_percent : null);
   if (method === "rate") return cacheRate(arguments_.meter, arguments_.minutes, arguments_.owner, arguments_.need);
+  if (STORED_DECISIONS.has(method)) return { ...await directResult(method, arguments_, true), source: "cache", daemon: "unresponsive" };
   return cacheEvents(arguments_.since);
 }
 
@@ -721,15 +726,15 @@ function decodeAdditiveRpcReply(reply: unknown): unknown[] {
 }
 
 async function daemonCall(method: string, params: Record<string, unknown>): Promise<unknown | undefined> {
-  const request = await daemonRequest(socketPath(), method, params);
+  const request = await daemonRequest(socketPath(), method, params, WRITE_HEALTH_TIMEOUT_MS);
   if (request.status === "available") return request.result;
-  if (request.status === "unresponsive") throw new Error("Headroom daemon socket is present but health did not respond within 2s");
+  if (request.status === "unresponsive") throw new Error(unresponsiveMessage(request.denied));
   return undefined;
 }
 
 /**
  * The read-only counterpart of `daemonCall`, used only for the tool methods
- * eligible for a cached fallback: `status`, `events`, `rate`, and `can`
+ * eligible for a fallback: `status`, `events`, `rate`, `plan`, `gate`, `fill`, `leases`, and `can`
  * without a lease (see handleMcp's own `cacheEligible` check -- `lease: true`
  * never reaches this function). Retries the health check once before
  * reporting the daemon unresponsive, exactly like the CLI's
@@ -860,7 +865,7 @@ export async function handleMcp(line: string, call = daemonCall, fallback = dire
     // `call` is swapped out in tests, so this only ever engages against the
     // real daemon transport, not a test double standing in for it.
     const cacheEligible = !noDaemonStep && call === daemonCall
-      && (method === "status" || method === "events" || method === "rate" || (method === "can" && !atomicCanLease));
+      && (STORED_DECISIONS.has(method) || method === "status" || method === "events" || method === "rate" || (method === "can" && !atomicCanLease));
     let result: unknown;
     let servedFromCache = false;
     if (noDaemonStep) result = undefined;

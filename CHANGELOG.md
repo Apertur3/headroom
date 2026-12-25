@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `headroom run` no longer dies on `EPERM ... headroom.db` inside an agent's sandbox after `gate` said yes. It still checks the quota, then launches without a booking and says so on stderr (`lease_id: null` and a notice with `--json`). A booking command that cannot work there now says the shell is sandboxed and that this is not a quota refusal, instead of a file error or "did not respond".
+- A busy daemon no longer makes `gate`, `plan`, `fill` and `lease list` (and their MCP tools) fail after 2 seconds: they answer from the stored readings. Booking commands wait up to 10 seconds.
+- `headroom run` keeps a finished job's exit code when its booking cannot be released.
+- The burst check of even pacing refuses only a burst that would run the 5-hour window dry before its reset. Before, it compared the last ten minutes with the size of the one job being asked for, so small jobs were refused in nearly empty windows, with a "hold until" time that could already have passed.
 - A free reset where the vendor empties a window early but keeps its reset time (Claude, Antigravity) now sends a notification by default, with the time the capacity is lost, once a second reading confirms it, and shows in the `gate`, `plan` and `fill` notices. It was recorded but never announced.
 - HARVEST MAX: a week with 25% or more unused that resets within 24 hours now leads `headroom line` and shows in `gate`, `plan`, `fill` and `run`, and even pacing no longer holds work back on it. Before, `gate` refused normal work on a week about to be lost, and the length cap dropped that account from the line. Reserves and active leases still apply and never count as unused; on such a week a lease counts at twice the share that jobs finished in the last hour really used of their bookings, never under 1 point or at more than it booked.
 - `headroom fill` no longer reports 0 lanes when the learned cost of a job rounds to 0.

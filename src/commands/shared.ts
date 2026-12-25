@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { SANDBOX_HINT, unresponsiveMessage, WRITE_HEALTH_TIMEOUT_MS } from "../access.js";
 import { daemonRequest, socketPath, socketPathProblem } from "../daemon.js";
 import { AccountsMissingError, accountsPath, readAccounts, readAccountsOrEmpty } from "../registry.js";
 import { disabledPrincipalForMeter, disabledPrincipalReason, type Account, type Observation } from "../types.js";
@@ -13,8 +14,7 @@ export function since(value: string | undefined): string {
 
 /** Only fall back to SQLite when no daemon socket exists. A socket which cannot
  * answer health is an operational problem, not permission to race its writer.
- * Every write/dispatch path (lease start, gate with a lease, `can --lease`,
- * `run`, and every other command not listed in requestDaemonReadThrough's own
+ * Every booking path (lease start and end, `can --lease`, and every other command not listed in requestDaemonReadThrough's own
  * doc comment) keeps calling this, unchanged. */
 /** An overlong socket path means no daemon can run, so the request falls back
  * to a direct read as before; say once on stderr why, never as an error. */
@@ -29,9 +29,9 @@ function clientSocketPath(): string {
 }
 
 export async function requestDaemon(method: string, params: Record<string, unknown> = {}): Promise<unknown | undefined> {
-  const request = await daemonRequest(clientSocketPath(), method, params);
+  const request = await daemonRequest(clientSocketPath(), method, params, WRITE_HEALTH_TIMEOUT_MS);
   if (request.status === "available") return request.result;
-  if (request.status === "unresponsive") throw new Error("Headroom daemon socket is present but health did not respond within 2s");
+  if (request.status === "unresponsive") throw new Error(unresponsiveMessage(request.denied));
   return undefined;
 }
 
@@ -45,27 +45,30 @@ export type DaemonReadOutcome = { kind: "available"; result: unknown } | { kind:
 /**
  * The read-only counterpart of `requestDaemon`, for exactly the commands
  * that can still answer usefully from stored rows when a live daemon is slow:
- * `status` (including bare `headroom`), `history`, `events`, `rate`, and
- * `can` without `--lease`. Retries the health check once (a poll's own
+ * `status` (including bare `headroom`), `history`, `events`, `rate`, `gate`,
+ * `plan`, `fill`, `lease list`, and `can` without `--lease`. Retries the health check once (a poll's own
  * synchronous write occasionally still runs past a single 2s budget under
  * host load -- see store.ts's `insertPoll`) before treating the daemon as
  * unresponsive; only then does the caller open `HeadroomStore.openReadOnly()`
  * and serve whatever is already stored, clearly flagged. Every write or
- * dispatch path (lease start, gate with a lease, `can --lease`, `run`) must
+ * booking path (lease start and end, `can --lease`) must
  * keep calling `requestDaemon` instead: this never changes what a fail-closed
  * caller decides, only what a read-only caller may still answer from.
  */
 export async function requestDaemonReadThrough(method: string, params: Record<string, unknown> = {}): Promise<DaemonReadOutcome> {
   const request = await daemonRequest(clientSocketPath(), method, params, 2_000, 30_000, undefined, 2);
   if (request.status === "available") return { kind: "available", result: request.result };
-  if (request.status === "unresponsive") return { kind: "cache" };
+  if (request.status === "unresponsive") { daemonDenied = request.denied === true; return { kind: "cache" }; }
   return { kind: "absent" };
 }
 
 /** Mirrors `directReadNotice()`'s stderr-only convention: a script reading
  * only stdout never has to special-case this, and a human at a terminal
  * still sees it regardless of --json or the human-table view. */
-export function cacheReadNotice(): void { process.stderr.write("(served from cache; daemon busy, not a fresh read)\n"); }
+let daemonDenied = false;
+export function cacheReadNotice(): void {
+  process.stderr.write(daemonDenied ? `(served from cache, not a fresh read. ${SANDBOX_HINT})\n` : "(served from cache; daemon busy, not a fresh read)\n");
+}
 
 export function directReadNotice(): void { process.stderr.write("(direct read, no daemon)\n"); }
 

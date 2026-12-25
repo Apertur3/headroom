@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { describeError, openStoreForDecision, UNBOOKED_NOTICE } from "./access.js";
 import { GEMINI_RETIRED_REASON } from "./adapters/gemini.js";
 import { readPolicy, readRouting, seedExampleConfig } from "./config.js";
 import { existsSync, realpathSync } from "node:fs";
@@ -574,6 +575,27 @@ async function ack(argv: string[]): Promise<number> {
   return 0;
 }
 
+const SERVED_FROM_CACHE = { served_from: "cache", daemon: "unresponsive" } as const;
+
+/** Releases a finished job's booking and records a vendor limit it hit. The
+ * job is already over, so a failure here is reported and never replaces the
+ * job's own result; an unreleased booking expires by its own ttl. */
+async function finishRun(leases: Lease[], owner: string, meter: string, evidence?: string): Promise<void> {
+  const failed: string[] = [];
+  const attempt = (what: string, work: () => void): void => { try { work(); } catch (error) { failed.push(`${what}: ${describeError(error)}`); } };
+  if (!leases.length && !evidence) return;
+  try {
+    const store = await HeadroomStore.open();
+    try {
+      for (const lease of leases) attempt(`booking ${lease.id} not released (it expires ${lease.expires_at})`, () => { store.endLease(lease.id, owner, true); });
+      if (evidence) attempt(`vendor limit on ${meter} not recorded`, () => store.reportExhausted(meter, vendorResetFromOutput(evidence), "vendor reports the limit reached"));
+    } finally { store.close(); }
+  } catch (error) {
+    failed.push(`${[...(leases.length ? ["booking not released (it expires by itself)"] : []), ...(evidence ? [`vendor limit on ${meter} not recorded`] : [])].join(", ")}: ${describeError(error)}`);
+  }
+  for (const line of failed) console.error(`headroom: ${line}`);
+}
+
 async function run(argv: string[]): Promise<number> {
   const separator = argv.indexOf("--");
   const command = separator >= 0 ? argv.slice(separator + 1) : [];
@@ -602,8 +624,9 @@ async function run(argv: string[]): Promise<number> {
   const warning = hostGuardWarning(host, hostGuardPolicy.mode);
   if (warning) console.error(warning);
   const policy = await readPolicy();
-  const store = await HeadroomStore.open();
+  const { store, writable } = await openStoreForDecision();
   let leases: Lease[] = [];
+  let limitMeter = "";
   try {
     let target: string | string[] = meter ?? [];
     let actionDurationMinutes: number | undefined;
@@ -641,8 +664,11 @@ async function run(argv: string[]): Promise<number> {
     // both see the same capacity. This also includes the caller's existing
     // open leases: a single owner must not bypass shared-account protection by
     // launching several jobs in parallel.
-    const admitted = store.admitAndStartLeases(
-      () => gateFor(store, needs, target, policy.freeze_reserve_pct, false, now, { owner, actionClass, includeOwnerReservations: true, pacing: policy.pacing, allowance: allowance ?? policy.allowance, capPercent, durationMinutes: durationMinutes ?? actionDurationMinutes, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime }),
+    const decide = (): ReturnType<typeof gateFor> => gateFor(store, needs, target, policy.freeze_reserve_pct, false, now, { owner, actionClass, includeOwnerReservations: true, pacing: policy.pacing, allowance: allowance ?? policy.allowance, capPercent, durationMinutes: durationMinutes ?? actionDurationMinutes, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime });
+    // A store this process may not write still answers the quota question. The
+    // job then runs without a booking, said out loud, rather than not at all.
+    const admitted = !writable ? { decision: decide(), leases: [] } : store.admitAndStartLeases(
+      decide,
       owner,
       Array.isArray(target) ? target : [target],
       needs.reduce((sum, need) => sum + need.points, 0),
@@ -658,13 +684,14 @@ async function run(argv: string[]): Promise<number> {
       return 2;
     }
     leases = admitted.leases;
+    limitMeter = leases[0]?.meter_id ?? (Array.isArray(target) ? target[0] : target);
+    if (!writable) { decision.notices.push(UNBOOKED_NOTICE); if (flags.includes("--json")) console.error(UNBOOKED_NOTICE); }
     if (!flags.includes("--json")) decision.notices.forEach((notice) => console.error(clean(notice))); else console.log(JSON.stringify(withContract({ gate: decision, lease_id: leases[0]?.id ?? null, host })));
   } finally { store.close(); }
   let child: ReturnType<typeof spawn>;
   try { child = spawn(command[0], command.slice(1), { stdio: ["inherit", "pipe", "pipe"], env: process.env }); }
   catch (error) {
-    const ending = await HeadroomStore.open();
-    try { for (const lease of leases) ending.endLease(lease.id, owner, true); } finally { ending.close(); }
+    await finishRun(leases, owner, limitMeter);
     console.error(`failed to start ${command[0]}: ${safeError(error)}`);
     return 1;
   }
@@ -685,12 +712,7 @@ async function run(argv: string[]): Promise<number> {
     child.once("close", (value, signal) => resolve(launchError ? 1 : value ?? (signal === "SIGINT" ? 130 : 143)));
   });
   process.removeListener("SIGINT", onInt); process.removeListener("SIGTERM", onTerm);
-  const ending = await HeadroomStore.open();
-  try {
-    for (const lease of leases) ending.endLease(lease.id, owner, true);
-    const evidence = vendorLimitEvidence(code, stdout, stderr);
-    if (evidence) ending.reportExhausted(leases[0]?.meter_id ?? meter!, vendorResetFromOutput(evidence), "vendor reports the limit reached");
-  } finally { ending.close(); }
+  await finishRun(leases, owner, limitMeter, vendorLimitEvidence(code, stdout, stderr));
   if (launchError) console.error(`failed to start ${command[0]}: ${safeError(launchError)}`);
   return code;
 }
@@ -785,14 +807,15 @@ async function plan(argv: string[]): Promise<number> {
     // no weekly window at all already reports, not a one-off object/exit 2.
     result = { meter, error: disabled, notices: [] };
   } else {
-    const request = await requestDaemon("plan", { meter, reserve_percent: reserveValue === undefined ? undefined : Number(reserveValue), need, target_points: targetPoints });
-    if (request !== undefined) { result = unwrapRpc(request) as typeof result; }
+    const request = await requestDaemonReadThrough("plan", { meter, reserve_percent: reserveValue === undefined ? undefined : Number(reserveValue), need, target_points: targetPoints });
+    if (request.kind === "available") { result = unwrapRpc(request.result) as typeof result; }
     else {
-      directReadNotice();
+      if (request.kind === "cache") cacheReadNotice(); else directReadNotice();
       const policy = await readPolicy();
       const reserve = reserveValue === undefined ? policy.freeze_reserve_pct : Number(reserveValue);
-      const store = await HeadroomStore.open();
+      const { store } = await openStoreForDecision(request.kind === "cache");
       try { result = planFor(store, meter, reserve, new Date(), policy.staleness_minutes, policy.reserve, need, targetPoints, policy.reserve_meta, policy.policy_mtime); store.audit("cli", "plan", meter, "ok"); } finally { store.close(); }
+      if (request.kind === "cache") result = { ...result, ...SERVED_FROM_CACHE };
     }
   }
   if (asJson) { console.log(JSON.stringify(withContract(result))); return 0; }
@@ -865,14 +888,15 @@ async function gate(argv: string[]): Promise<number> {
     // as any other refusal below, not a one-off object/field set.
     result = { allowed: false, reason: disabled.reason, unknown: true, meters_checked: Array.isArray(target) ? target : target ? [target] : [], notices: [] };
   } else {
-    const request = await requestDaemon("gate", { needs, meter: target, plan: usePlan, reserve_percent: reserveValue, owner, plan_share_percent: planSharePercent, action_class: actionClass, allowance, cap_percent: capPercent, duration_minutes: durationMinutes });
-    if (request !== undefined) { result = unwrapRpc(request) as typeof result; }
+    const request = await requestDaemonReadThrough("gate", { needs, meter: target, plan: usePlan, reserve_percent: reserveValue, owner, plan_share_percent: planSharePercent, action_class: actionClass, allowance, cap_percent: capPercent, duration_minutes: durationMinutes });
+    if (request.kind === "available") { result = unwrapRpc(request.result) as typeof result; }
     else {
-      directReadNotice();
+      if (request.kind === "cache") cacheReadNotice(); else directReadNotice();
       const policy = await readPolicy();
-      const store = await HeadroomStore.open();
+      const { store } = await openStoreForDecision(request.kind === "cache");
       const reserve = Math.max(policy.freeze_reserve_pct, reserveValue ?? policy.freeze_reserve_pct);
       try { result = gateFor(store, needs, target, reserve, usePlan, new Date(), { ...options, pacing: policy.pacing, allowance: allowance ?? policy.allowance, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime }); store.audit("cli", "gate", meter ?? (Array.isArray(target) ? target.join(",") : null), result.allowed ? "yes" : "no"); } finally { store.close(); }
+      if (request.kind === "cache") result = { ...result, ...SERVED_FROM_CACHE };
     }
   }
   if (asJson) {
@@ -957,14 +981,15 @@ async function fill(argv: string[]): Promise<number> {
     // no enforced window at all already reports, not a one-off object/exit 2.
     result = { meter, error: disabled, notices: [] };
   } else {
-    const request = await requestDaemon("fill", { meter, lane_cost_percent: laneCost, weekly_reserve_percent: weeklyReserveValue === undefined ? undefined : Number(weeklyReserveValue), owner, plan_share_percent: planSharePercent, action_class: actionClass, allowance, duration_minutes: durationMinutes, need });
-    if (request !== undefined) { result = unwrapRpc(request) as typeof result; }
+    const request = await requestDaemonReadThrough("fill", { meter, lane_cost_percent: laneCost, weekly_reserve_percent: weeklyReserveValue === undefined ? undefined : Number(weeklyReserveValue), owner, plan_share_percent: planSharePercent, action_class: actionClass, allowance, duration_minutes: durationMinutes, need });
+    if (request.kind === "available") { result = unwrapRpc(request.result) as typeof result; }
     else {
-      directReadNotice();
+      if (request.kind === "cache") cacheReadNotice(); else directReadNotice();
       const policy = await readPolicy();
       const weeklyReserve = weeklyReserveValue === undefined ? policy.freeze_reserve_pct : Number(weeklyReserveValue);
-      const store = await HeadroomStore.open();
+      const { store } = await openStoreForDecision(request.kind === "cache");
       try { result = await fillFor(store, meter, laneCost, weeklyReserve, new Date(), { owner, planSharePercent, actionClass, durationMinutes: durationMinutes ?? actionDurationMinutes, pacing: policy.pacing, allowance: allowance ?? policy.allowance, staleness_minutes: policy.staleness_minutes, reserves: policy.reserve, reserveMeta: policy.reserve_meta, policyMtime: policy.policy_mtime, needWindow: need }); store.audit("cli", "fill", meter, "ok"); } finally { store.close(); }
+      if (request.kind === "cache") result = { ...result, ...SERVED_FROM_CACHE };
     }
   }
   if (asJson) { console.log(JSON.stringify(withContract(result))); return 0; }
@@ -1211,7 +1236,7 @@ export async function observe(argv: string[]): Promise<number> {
     const lapsed = withCreditsLapsed(observations);
     // Additive only, present only over the cached fallback -- see printCan's
     // identical convention for `can --json`.
-    const cacheFields = servedFromCache ? { served_from: "cache" as const, daemon: "unresponsive" as const } : {};
+    const cacheFields = servedFromCache ? SERVED_FROM_CACHE : {};
     console.log(JSON.stringify(withContract(thresholdRows === undefined ? { observations: lapsed, leases, plan_downgraded: planDowngraded[0] ?? null, disabled_principals: disabledPrincipals, heartbeats, due_timers: dueTimers, ...cacheFields } : { observations: lapsed, leases, plan_downgraded: planDowngraded[0] ?? null, disabled_principals: disabledPrincipals, heartbeats, due_timers: dueTimers, threshold: { percent: threshold, windows: thresholdRows, any_crossed: thresholdRows.some((item) => item.crossed), any_blocking: thresholdRows.some((item) => item.blocking) }, ...cacheFields })));
   }
   else {
@@ -1289,7 +1314,7 @@ function printCan(decision: CanDecision, cost: CostEstimate, leasedId: string | 
     // cached fallback (a live daemon that would not answer health even after
     // one retry), so an existing caller matching on this object's shape sees
     // no change at all on the ordinary path.
-    const cacheFields = servedFromCache ? { served_from: "cache" as const, daemon: "unresponsive" as const } : {};
+    const cacheFields = servedFromCache ? SERVED_FROM_CACHE : {};
     console.log(JSON.stringify(withContract({ ...decision, cost, leased_id: leasedId ?? null, host, ...cacheFields })));
     return;
   }
@@ -1916,7 +1941,7 @@ export async function runCli(argv: string[]): Promise<number> {
       printJsonError(NO_ACCOUNTS_MESSAGE); console.error(NO_ACCOUNTS_MESSAGE);
       return error instanceof NoAccountsConfiguredError ? error.exitCode : 1;
     }
-    const message = safeError(error);
+    const message = describeError(error);
     printJsonError(message); console.error(`headroom error: ${message}`); return 1;
   }
 }

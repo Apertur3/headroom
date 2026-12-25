@@ -332,13 +332,14 @@ function timerFromRow(row: Row): Timer {
 }
 
 export class HeadroomStore {
-  private constructor(private readonly db: Database, private readonly dbPath: string) {}
+  private constructor(private readonly db: Database, private readonly dbPath: string, private readonly readOnly = false) {}
 
   private readonly leaseStore = new LeaseStore({
     exec: (sql) => this.db.exec(sql),
     prepared: (sql) => this.prepared(sql),
     schemaVersion: () => this.schemaVersion(),
     freshBaseline: (current) => this.freshBaseline(current),
+    readOnly: () => this.readOnly,
     sameReset: (left, right) => this.sameReset(left, right),
   });
 
@@ -418,7 +419,7 @@ export class HeadroomStore {
     const path = await safeDatabasePath(home);
     const db = new DatabaseSync(path, { readOnly: true });
     db.exec("PRAGMA busy_timeout = 5000;");
-    return new HeadroomStore(db, path);
+    return new HeadroomStore(db, path, true);
   }
 
   close(): void { this.db.close(); }
@@ -869,6 +870,7 @@ export class HeadroomStore {
   }
 
   dispatchBlockForMeter(meterId: string, now = new Date()): string | undefined {
+    if (this.readOnly) return this.dispatchBlockForMeterReadOnly(meterId, now);
     const state = this.exhaustedState(meterId);
     if (!state) return this.daemonState(`exhausted:${meterId}`) ? "vendor reports the limit reached" : undefined;
     if (state.active === false) return undefined;
@@ -2669,6 +2671,7 @@ export class HeadroomStore {
   }
 
   audit(caller: string, action: string, meterOrPrincipal: string | null, outcome: string): void {
+    if (this.readOnly) return;
     this.prepared("INSERT INTO audit (caller,action,meter_or_principal,outcome,at) VALUES (?,?,?,?,?)").run(caller, action, meterOrPrincipal, outcome, new Date().toISOString());
   }
 

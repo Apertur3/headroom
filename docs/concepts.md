@@ -332,7 +332,9 @@ never recommends using a credit.
 `--plan-share`, or their active leases plus the request) scaled by how much of the window has
 elapsed; spending ahead of it by more than a small tolerance is refused even when the plain reserve
 check would allow it. The burst check looks at the meter's own last-10-minutes burn independent of
-any plan: more than twice the plan rate refuses with a reason naming when the line would catch up.
+any plan: more than twice the plan rate is refused when, at that speed, the window would pass its
+cap before it resets. The reason names both times. A fast ten minutes in a window with room to spare
+holds nobody back.
 A meter in HARVEST MAX (a week with 25% or more unused, not counting reserves and active leases, that
 resets within 24 hours) skips both too: what is left is lost at the reset. There, a running
 job counts at twice the share that jobs finished in the last hour really used of their bookings,
@@ -381,8 +383,8 @@ to show why an otherwise healthy row produced a NO. Where a per-call `--reserve`
 orchestrator itself runs on: subagent lanes cannot then drive their own dispatcher to its wall.
 
 Example: a burst of parallel lanes that jumps a 5h window from 1% to 23% in ten minutes trips the
-burst check (well over twice a modest plan rate) even though 23% used is nowhere near the freeze
-reserve -- `gate` refuses with `burst: 48 pts/h over the last 10 min, plan 4 pts/h; hold until 17:45`.
+burst check even though 23% used is nowhere near the freeze reserve -- `gate` refuses with `burst: 48
+pts/h over the last 10 min reaches the 90% cap around 14:23 UTC, before the reset at 17:00 UTC`.
 
 ### Dated, expiring reserves
 

@@ -17,6 +17,7 @@ export interface LeaseStoreStatement {
 }
 
 export interface LeaseStoreContext {
+  readOnly(): boolean;
   exec(sql: string): void;
   prepared(sql: string): LeaseStoreStatement;
   schemaVersion(): number;
@@ -91,6 +92,7 @@ export class LeaseStore {
   }
 
   private expireLeases(now = new Date()): void {
+    if (this.ctx.readOnly()) return; // Every reader already ignores a lease past its expiry.
     const at = now.toISOString();
     const expired = this.ctx.prepared("SELECT l.* FROM leases l WHERE l.ended_at IS NULL AND l.expires_at <= ?").all(at).map(leaseFromRow);
     for (const lease of expired) {

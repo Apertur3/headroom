@@ -4,6 +4,7 @@ import { createHmac, randomBytes, timingSafeEqual, createHash } from "node:crypt
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { readPolicy } from "./config.js";
+import { connectDenied } from "./access.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
 import { pollAccounts, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
 import { readCurrentReadings } from "./current-readings.js";
@@ -1105,7 +1106,7 @@ async function hasListener(path: string, timeoutMs = 1000): Promise<boolean> {
 export async function daemonRequest(path: string, method: string, params: Json = {}, healthTimeoutMs = 2_000, requestTimeoutMs = 30_000, signal?: AbortSignal, healthAttempts = 1): Promise<
   | { status: "available"; result: unknown }
   | { status: "absent" }
-  | { status: "unresponsive" }
+  | { status: "unresponsive"; denied?: true }
 > {
   if (signal?.aborted) return { status: "absent" };
   // No daemon can listen on an overlong path, so there is nothing to dial:
@@ -1121,7 +1122,10 @@ export async function daemonRequest(path: string, method: string, params: Json =
     if (health !== undefined || signal?.aborted) break;
   }
   if (signal?.aborted) return { status: "absent" };
-  if (health === undefined) return (await socketExists(path)) ? { status: "unresponsive" } : { status: "absent" };
+  if (health === undefined) {
+    if (!(await socketExists(path))) return { status: "absent" };
+    return (await connectDenied(path)) ? { status: "unresponsive", denied: true } : { status: "unresponsive" };
+  }
   const result = await rpc(path, method, params, requestTimeoutMs, Math.min(requestTimeoutMs, RPC_ABSOLUTE_DEADLINE_MS), signal);
   return result === undefined ? { status: "unresponsive" } : { status: "available", result };
 }

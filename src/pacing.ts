@@ -227,7 +227,12 @@ export interface BurstInput {
   plannedSharePercent: number;
   windowDurationHours: number;
   usedPercent: number;
-  windowStart: Date;
+  /** Points open bookings still expect. The burn is mostly those same jobs, so the larger of the two counts, not both. */
+  reservedPercent: number;
+  requestPercent: number;
+  capPercent: number;
+  resetsAt: Date;
+  now: Date;
 }
 export interface BurstResult { allowed: boolean; reason: string; }
 
@@ -236,16 +241,17 @@ function hhmm(date: Date): string {
   return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
 }
 
+/** Refuses only a burst that would really run the window dry: well over the
+ * planned rate, and at that speed past the cap before the reset. A fast ten
+ * minutes in a window with room to spare holds nobody back. */
 export function evaluateBurst(input: BurstInput): BurstResult {
   const planRate = input.windowDurationHours > 0 ? input.plannedSharePercent / input.windowDurationHours : 0;
-  if (input.burnPercentPerHour10m === null || planRate <= 0 || input.burnPercentPerHour10m <= 2 * planRate) return { allowed: true, reason: "no burst" };
-  // The pro-rata line grows at planRate from windowStart; "hold until" is the
-  // moment that line, growing at planRate, would reach the usage already on
-  // the books -- i.e. when spending could resume without re-tripping this
-  // same check.
-  const hoursNeeded = input.usedPercent / planRate;
-  const holdUntil = new Date(input.windowStart.getTime() + hoursNeeded * 3_600_000);
-  return { allowed: false, reason: `burst: ${Math.round(input.burnPercentPerHour10m)} pts/h over the last 10 min, plan ${Math.round(planRate)} pts/h; hold until ${hhmm(holdUntil)}` };
+  const burn = input.burnPercentPerHour10m;
+  if (burn === null || planRate <= 0 || burn <= 2 * planRate) return { allowed: true, reason: "no burst" };
+  const hoursLeft = Math.max(0, (input.resetsAt.getTime() - input.now.getTime()) / 3_600_000);
+  if (input.usedPercent + input.requestPercent + Math.max(input.reservedPercent, burn * hoursLeft) <= input.capPercent) return { allowed: true, reason: "burst fits before the reset" };
+  const dryAt = new Date(input.now.getTime() + Math.max(0, input.capPercent - input.usedPercent) / burn * 3_600_000);
+  return { allowed: false, reason: `burst: ${Math.round(burn)} pts/h over the last 10 min reaches the ${Math.round(input.capPercent)}% cap around ${hhmm(dryAt)} UTC, before the reset at ${hhmm(input.resetsAt)} UTC` };
 }
 
 export type WaitOutcome = "reset" | "timeout" | "unknown";

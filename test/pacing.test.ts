@@ -65,18 +65,30 @@ describe("evaluateFillAllowance", () => {
 });
 
 describe("evaluateBurst", () => {
-  const windowStart = new Date("2026-09-03T12:00:00Z");
+  // One hour into a 5h window, planned at 20 points: 4 pts/h.
+  const base = { plannedSharePercent: 20, windowDurationHours: 5, usedPercent: 23, reservedPercent: 0, requestPercent: 2, capPercent: 90, resetsAt: new Date("2026-09-03T17:00:00Z"), now: new Date("2026-09-03T13:00:00Z") };
 
   it("passes when the recent burn is unknown or at/under twice the plan rate", () => {
-    expect(evaluateBurst({ burnPercentPerHour10m: null, plannedSharePercent: 20, windowDurationHours: 5, usedPercent: 10, windowStart }).allowed).toBe(true);
-    // plan rate = 20/5 = 4 pts/h; exactly 2x (8) still passes (strictly greater trips it).
-    expect(evaluateBurst({ burnPercentPerHour10m: 8, plannedSharePercent: 20, windowDurationHours: 5, usedPercent: 10, windowStart }).allowed).toBe(true);
+    expect(evaluateBurst({ ...base, burnPercentPerHour10m: null }).allowed).toBe(true);
+    // Exactly 2x (8) still passes, even in a window with no room.
+    expect(evaluateBurst({ ...base, usedPercent: 89, burnPercentPerHour10m: 8 }).allowed).toBe(true);
   });
 
-  it("refuses once the 10-minute burn exceeds twice the plan rate, naming both rates and a hold-until time", () => {
-    const result = evaluateBurst({ burnPercentPerHour10m: 48, plannedSharePercent: 20, windowDurationHours: 5, usedPercent: 23, windowStart });
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toBe("burst: 48 pts/h over the last 10 min, plan 4 pts/h; hold until 17:45");
+  it("refuses a burst that would run the window dry, naming when", () => {
+    // 67 points left under the cap at 48 pts/h: 84 minutes.
+    expect(evaluateBurst({ ...base, burnPercentPerHour10m: 48 })).toEqual({ allowed: false, reason: "burst: 48 pts/h over the last 10 min reaches the 90% cap around 14:23 UTC, before the reset at 17:00 UTC" });
+  });
+
+  it("passes a small job in a nearly empty window, however fast the last ten minutes were for its size", () => {
+    // The refusal agents met: 4% used, 11 pts/h, 1h43m left, 2 points asked.
+    const now = new Date("2026-09-03T15:17:00Z");
+    expect(evaluateBurst({ ...base, plannedSharePercent: 2, usedPercent: 4, burnPercentPerHour10m: 11, now }).allowed).toBe(true);
+  });
+
+  it("counts open bookings when they are larger than the burn", () => {
+    const now = new Date("2026-09-03T16:30:00Z");
+    expect(evaluateBurst({ ...base, burnPercentPerHour10m: 20, now }).allowed).toBe(true);
+    expect(evaluateBurst({ ...base, burnPercentPerHour10m: 20, reservedPercent: 66, now }).allowed).toBe(false);
   });
 });
 

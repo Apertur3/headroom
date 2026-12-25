@@ -595,7 +595,7 @@ function gateForCore(store: HeadroomStore, needs: GateNeed[], meter: string | st
         const proRata = evaluateProRataLine({ usedSoFarByOwnerPercent: usedSoFar, requestPercent: fiveHourNeed.points, plannedSharePercent: plannedShare, windowStart, windowDurationHours: windowHours, now });
         if (!proRata.allowed) return { allowed: false, reason: proRata.reason, meters_checked: checked };
         const burst10m = store.burnRateFor([fiveHourRow], now, 10).get(`${id}:${fiveHourRow.window.minutes}`);
-        const burst = evaluateBurst({ burnPercentPerHour10m: burst10m?.burn_percent_per_hour ?? null, plannedSharePercent: plannedShare, windowDurationHours: windowHours, usedPercent: Math.min(100, fiveHourRow.quantity!.used + reservedPercent), windowStart });
+        const burst = evaluateBurst({ burnPercentPerHour10m: burst10m?.burn_percent_per_hour ?? null, plannedSharePercent: plannedShare, windowDurationHours: windowHours, usedPercent: fiveHourRow.quantity!.used, reservedPercent, requestPercent: fiveHourNeed.points, capPercent: Math.min(100 - Math.max(reservePercent, suspended ? 0 : reserveFor(options.reserves ?? {}, id)), options.capPercent ?? 100), resetsAt: new Date(fiveHourRow.resets_at), now });
         if (!burst.allowed) return { allowed: false, reason: burst.reason, meters_checked: checked };
       }
     }

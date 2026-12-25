@@ -320,6 +320,11 @@ scheduled boundary the rest of this result already accounts for.
 Exit codes: `2` when refused (`allowed: false`, `unknown` or not); `0` when
 allowed.
 
+When the daemon exists but does not answer, `gate`, `plan` and `fill` answer
+from the stored readings, read-only, with `served_from: "cache"` and `daemon:
+"unresponsive"` (MCP: `source: "cache"`, `daemon: "unresponsive"`, also for
+`quota_leases`).
+
 MCP `quota_gate` adds `source?: "direct"` over the same fields.
 
 ### `run` (`headroom run --meter M --need ... --owner X -- <command> --json`)
@@ -338,7 +343,9 @@ section). Three distinct outcomes share this shape:
   window does not fit): `gate: CanDecision` with `allowed: false`, `lease_id:
   null`.
 - **Launched**: `gate: CanDecision` with `allowed: true`, `lease_id` the
-  reservation covering the child process's run.
+  reservation covering the child process's run. `lease_id` is `null` when
+  Headroom's folder cannot be written (an agent's sandbox): the job runs
+  without a booking, and `gate.notices` and stderr say so.
 
 `run --class` without explicit `--need` and without learned samples returns
 an `UNKNOWN` quota refusal with exit `2` and asks for `--need`, rather than

@@ -1,9 +1,9 @@
 {
   "src/browser-report.ts": 1824,
-  "src/cli.ts": 1926,
-  "src/daemon.ts": 1282,
+  "src/cli.ts": 1951,
+  "src/daemon.ts": 1286,
   "src/notify.ts": 1204,
-  "src/store.ts": 2865,
+  "src/store.ts": 2868,
   "src/usage-store.ts": 1205,
   "test/dashboard.test.ts": 1043,
   "test/heartbeat.test.ts": 1319,
