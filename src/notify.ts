@@ -563,8 +563,7 @@ function projectionForEvent(store: HeadroomStore, event: HeadroomEvent, evidence
 
 function projectionItem(store: HeadroomStore, event: HeadroomEvent, evidence: Observation[], siblings: Observation[]): NotifyItem | undefined {
   const projection = projectionForEvent(store, event, evidence);
-  // A stall close to the reset remains visible in status and event history,
-  // but is not worth a phone interruption. Strictly under 75% leaves a gap.
+  // A stall within 75% of the reset stays in status and event history only: not worth a phone interruption.
   if (!projection || projection.empty_in_seconds >= projection.reset_in_seconds * 0.75) return undefined;
   return { id: event.id, kind: event.kind, meter: event.meter_id, principal: event.principal_id, at: event.created_at, window_key: projection.window_key, delivery_identity: `pace_projection_conserve:${projection.window_key}:plain`, text: eventText(event, evidence, siblings), projection };
 }
