@@ -334,7 +334,7 @@ that shape), optional `meter`, `plan`, `reserve_percent` (0-100), `cap_percent` 
 class, when one exists). The pre-dispatch check: `fits: true` when the requested points fit
 the current window (and, with `plan`, the plan line); under even pacing (the default `pro_rata`
 allowance) a 5h need is also checked against the pro-rata share of the window that has elapsed, and
-a burst is refused with a reason. `allowance: "fill"` replaces those two pacing-gated checks with an
+a burst that would run the window dry before its reset is refused with a reason. `allowance: "fill"` replaces those two pacing-gated checks with an
 end-of-lane projection of use, other owners' leases, and recent burn under the reserve-derived (and
 optionally tightened) cap -- this projection runs, and can refuse, under either pacing setting; only
 the pro-rata/burst pair above is ever gated by `pacing`.

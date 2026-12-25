@@ -295,7 +295,7 @@ describe("cached read-only fallback against a genuinely unresponsive daemon", ()
     await writeFile(join(root, "routing.toml"), '[consumes]\nreview = ["codex-main:main"]\n', { mode: 0o600 });
     await writeFile(join(root, "accounts.toml"), ["[[accounts]]", 'name = "codex-main"', 'vendor = "codex"', 'location = "/nonexistent/.codex"', 'adapter = "native-ts"', ""].join("\n"), { mode: 0o600 });
     (await HeadroomStore.open(root)).close();
-    const fake = await startFakeUnresponsiveDaemon(root, 5_000);
+    const fake = await startFakeUnresponsiveDaemon(root, 15_000);
     const previousHome = process.env.HEADROOM_HOME;
     process.env.HEADROOM_HOME = root;
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -311,7 +311,7 @@ describe("cached read-only fallback against a genuinely unresponsive daemon", ()
       const printed = logSpy.mock.calls.map((call) => String(call[0])).join("\n");
       expect(printed.length).toBeGreaterThan(0);
       const payload = JSON.parse(printed) as { error?: string };
-      expect(payload.error).toMatch(/did not respond within 2s/);
+      expect(payload.error).toMatch(/did not respond within 10s/);
       expect(errSpy.mock.calls.join("\n")).toMatch(/headroom error/);
     } finally {
       logSpy.mockRestore(); errSpy.mockRestore();
@@ -417,12 +417,12 @@ describe("MCP cached read-only fallback against a genuinely unresponsive daemon"
   it.skipIf(process.platform === "win32")("`quota_lease_start` (a write path) still fails closed against the same unresponsive daemon", async () => {
     const root = await tempRoot("mcp-cache-lease-failclosed");
     (await HeadroomStore.open(root)).close();
-    const fake = await startFakeUnresponsiveDaemon(root, 5_000);
+    const fake = await startFakeUnresponsiveDaemon(root, 15_000);
     const previousHome = process.env.HEADROOM_HOME;
     process.env.HEADROOM_HOME = root;
     try {
       const reply = await handleMcp(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "quota_lease_start", arguments: { meter_id: "codex-main:main", owner: "tester" } } })) as { error?: { message: string } };
-      expect(reply.error?.message).toMatch(/did not respond within 2s/);
+      expect(reply.error?.message).toMatch(/did not respond within 10s/);
     } finally {
       if (previousHome === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previousHome;
       fake.stop();
@@ -434,12 +434,12 @@ describe("MCP cached read-only fallback against a genuinely unresponsive daemon"
     await writeFile(join(root, "routing.toml"), '[consumes]\nreview = ["codex-main:main"]\n', { mode: 0o600 });
     await writeFile(join(root, "accounts.toml"), ["[[accounts]]", 'name = "codex-main"', 'vendor = "codex"', 'location = "/nonexistent/.codex"', 'adapter = "native-ts"', ""].join("\n"), { mode: 0o600 });
     (await HeadroomStore.open(root)).close();
-    const fake = await startFakeUnresponsiveDaemon(root, 5_000);
+    const fake = await startFakeUnresponsiveDaemon(root, 15_000);
     const previousHome = process.env.HEADROOM_HOME;
     process.env.HEADROOM_HOME = root;
     try {
       const reply = await handleMcp(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "quota_can", arguments: { action_class: "review", owner: "tester", lease: true, expect_percent: 5 } } })) as { error?: { message: string } };
-      expect(reply.error?.message).toMatch(/did not respond within 2s/);
+      expect(reply.error?.message).toMatch(/did not respond within 10s/);
     } finally {
       if (previousHome === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previousHome;
       fake.stop();

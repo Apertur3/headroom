@@ -306,7 +306,22 @@ describe("gateFor: even pacing (pro-rata line + burst)", () => {
       const result = gateFor(store, [{ window: "5h", points: 2 }], "claude-main:all", 10, false, now, { owner: "orchestrator", planSharePercent: 20, pacing: "even" });
       expect(result.allowed).toBe(false);
       expect(result.reason).toContain("burst:");
-      expect(result.reason).toMatch(/hold until \d{2}:\d{2}/);
+      expect(result.reason).toMatch(/cap around \d{2}:\d{2} UTC, before the reset at 17:00 UTC/);
+    } finally { store.close(); }
+  });
+
+  it("does not hold back a small job because the last ten minutes were fast in a nearly empty window", async () => {
+    const store = await open();
+    const resetsAt = "2026-09-03T14:00:00Z"; // two hours left
+    store.insert(fiveHour(2, "2026-09-03T11:50:00Z", resetsAt));
+    store.insert(fiveHour(3, "2026-09-03T11:55:00Z", resetsAt));
+    store.insert(fiveHour(4, "2026-09-03T12:00:00Z", resetsAt)); // 12 pts/h, for a 2-point job
+    try {
+      const now = new Date("2026-09-03T12:00:00Z");
+      const ask = (reserves: Record<string, number>) => gateFor(store, [{ window: "5h", points: 2 }], "claude-main:all", 10, false, now, { owner: "orchestrator", pacing: "even", reserves });
+      expect(ask({}).allowed).toBe(true);
+      // The reserve still counts: with 80% of the window held back it does run dry.
+      expect(ask({ "claude-main:all": 80 }).reason).toContain("burst:");
     } finally { store.close(); }
   });
 
