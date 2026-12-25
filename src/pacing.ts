@@ -175,6 +175,8 @@ export interface FillAllowanceInput {
   laneHours: number;
   capPercent: number;
   requestPercent: number;
+  /** HARVEST MAX: the measured burn is mostly those same running jobs, so take the larger of the two, not both. */
+  burnIncludesReserved?: boolean;
 }
 export interface FillAllowanceResult {
   allowed: boolean;
@@ -209,10 +211,10 @@ export function evaluateFillAllowance(input: FillAllowanceInput): FillAllowanceR
   }
   const burn = Math.max(0, input.burnPercentPerHour);
   const laneHours = Math.max(0, input.laneHours);
-  const projected = Math.min(100, input.usedPercent + input.reservedByOthersPercent + burn * laneHours);
+  const projected = Math.min(100, input.usedPercent + (input.burnIncludesReserved ? Math.max(input.reservedByOthersPercent, burn * laneHours) : input.reservedByOthersPercent + burn * laneHours));
   const allowance = Math.max(0, cap - projected);
   const allowed = input.requestPercent <= allowance;
-  const terms = `used ${input.usedPercent.toFixed(1)} + reserved ${input.reservedByOthersPercent.toFixed(1)} + burn ${burn.toFixed(1)} pts/h x ${laneHours.toFixed(1)} h`;
+  const terms = `used ${input.usedPercent.toFixed(1)} + ${input.burnIncludesReserved ? "the larger of " : ""}reserved ${input.reservedByOthersPercent.toFixed(1)} ${input.burnIncludesReserved ? "and" : "+"} burn ${burn.toFixed(1)} pts/h x ${laneHours.toFixed(1)} h`;
   const reason = allowed
     ? `fill: projected ${projected.toFixed(1)} pts at lane end (${terms}) leaves ${allowance.toFixed(1)} under the ${capLabel} cap`
     : `fill: projected ${projected.toFixed(1)} pts at lane end (${terms}); request ${input.requestPercent.toFixed(1)} exceeds the ${capLabel} cap by ${(input.requestPercent - allowance).toFixed(1)}`;

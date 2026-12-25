@@ -226,6 +226,41 @@ describe("HARVEST MAX", () => {
   });
 });
 
+describe("HARVEST MAX with many jobs running", () => {
+  it("counts running jobs at what they really cost, not at what they booked", async () => {
+    const store = await open();
+    try {
+      const at = (minute: number, second = 0) => new Date(Date.UTC(2026, 8, 3, 11, minute, second));
+      const poll = (used: number, when: Date) => {
+        store.insert(fiveHour(used, when.toISOString(), "2026-09-03T14:30:00Z"));
+        store.insert(weekly(9, when.toISOString(), "2026-09-03T12:45:00Z"));
+      };
+      // Six finished jobs, each booked at 6 points, used about 1 each; now nine more run.
+      for (let job = 0; job < 6; job += 1) {
+        poll(27 + job, at(job * 5));
+        const lease = store.startLease(`done-${job}`, "claude-main:all", 6, 3_600_000, null, at(job * 5));
+        poll(28 + job, at(job * 5 + 4));
+        store.endLease(lease.id, `done-${job}`, false, at(job * 5 + 4));
+      }
+      expect(store.learnedCostForMeter("claude-main:all", at(30))).toMatchObject({ sample_count: 6, iqr_high: 1 });
+      const now = at(35);
+      const startNine = () => { for (let job = 0; job < 9; job += 1) store.startLease(`busy-${job}`, "claude-main:all", 6, 3_600_000, null, at(34)); };
+      startNine();
+      const gate = (allowance: "pro_rata" | "fill", points = 5) => gateFor(store, [{ window: "5h", points }], "claude-main:all", 10, false, now, { owner: "next", pacing: "even", allowance, durationMinutes: 40 });
+      // 33 used + 54 booked + 5 would pass the 90 cap; the nine really take about 9.
+      expect(gate("pro_rata")).toMatchObject({ allowed: true, notices: [expect.stringContaining("HARVEST MAX")] });
+      expect(gate("fill")).toMatchObject({ allowed: true, reason: expect.stringContaining("the larger of reserved") });
+      // Real use still counts: a job that does not fit is refused.
+      expect(gate("pro_rata", 60).allowed).toBe(false);
+      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 53 } });
+      // Days from the reset, a booking counts in full again.
+      store.insert(weekly(9, at(34, 30).toISOString(), "2026-09-08T12:45:00Z"));
+      startNine(); // storing a reading expires these old-dated leases
+      expect(gate("pro_rata")).toMatchObject({ allowed: false, reason: expect.stringContaining("54.0% already leased") });
+    } finally { store.close(); }
+  });
+});
+
 describe("gateFor: even pacing (pro-rata line + burst)", () => {
   it("refuses a burst: twelve lanes spiking a window from 1% to 23% inside 10 minutes, far ahead of a 4 pts/h plan", async () => {
     const store = await open();

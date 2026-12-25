@@ -20,7 +20,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A free reset where the vendor empties a window early but keeps its reset time (Claude, Antigravity) now sends a notification by default, with the time the capacity is lost, once a second reading confirms it, and shows in the `gate`, `plan` and `fill` notices. It was recorded but never announced.
-- HARVEST MAX: a week with 25% or more unused that resets within 24 hours now leads `headroom line` and shows in `gate`, `plan`, `fill` and `run`, and even pacing no longer holds work back on it. Before, `gate` refused normal work on a week about to be lost, and the length cap dropped that account from the line. Reserves and active leases still apply and never count as unused.
+- HARVEST MAX: a week with 25% or more unused that resets within 24 hours now leads `headroom line` and shows in `gate`, `plan`, `fill` and `run`, and even pacing no longer holds work back on it. Before, `gate` refused normal work on a week about to be lost, and the length cap dropped that account from the line. Reserves and active leases still apply and never count as unused; on such a week a lease counts at what finished jobs on that meter really cost, not at what it booked.
+- `headroom fill` no longer reports 0 lanes when the learned cost of a job rounds to 0.
 - `gate`, `plan`, `fill` and `run` print their notices in plain output too, not only with `--json`.
 
 - Large quota histories no longer make the daemon rank every reading during polls and status checks, keeping health replies responsive (#218).
