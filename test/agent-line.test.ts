@@ -45,6 +45,22 @@ function credits(principal: string, available: number, expires: string, override
 }
 
 describe("buildAgentLine", () => {
+  it("leads with a week that is about to be lost unused, even when the line is full", () => {
+    const names = ["claude-main", "codex-main", "cursor-main", "copilot-main", "kimi-main", "grok-main"];
+    const busy = names.map((name) => reading(name, "main", 10_080, 60, { burn_percent_per_hour: 1 }));
+    const soon = new Date(NOW.getTime() + 96 * 60_000).toISOString();
+    const spare = reading("antigravity-2", "gemini", 10_080, 3, { resets_at: soon, burn_percent_per_hour: 2 });
+    const line = (rows: Observation[], free: string[] = []) => buildAgentLine(rows, defaultPolicy, [...names, "antigravity-2"], NOW, [], () => free).line;
+    const full = line([...busy, spare]);
+    expect(full).toMatch(/^\[Headroom\] antigravity-2:gemini 97% of the week unused, lost in 1h 36m · /);
+    expect(full.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    // Nearly used up, already being spent fast enough, stale, or days away: nothing to say.
+    for (const row of [{ ...spare, quantity: { used: 80, limit: 100, remaining: 20, unit: "percent" } }, { ...spare, burn_percent_per_hour: 60 }, { ...spare, freshness: "stale" }, reading("antigravity-2", "gemini", 10_080, 3)] as Observation[])
+      expect(line([...busy, row])).not.toMatch(/of the week/);
+    expect(buildAgentLine([spare], { ...defaultPolicy, reserve: { "antigravity-2:gemini": 100 } }, ["antigravity-2"], NOW).line).not.toMatch(/of the week/);
+    expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
+  });
+
   it("names one binding window per account with pace word, burn and reset, in about 200 characters", () => {
     const claudeWeek = reading("claude-main", "all", 10_080, 4, { burn_percent_per_hour: 0.5 });
     const claudeFive = reading("claude-main", "all", 300, 6, { burn_percent_per_hour: 3 });

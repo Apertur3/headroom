@@ -18,7 +18,7 @@ import { readPolicy } from "./config.js";
 import { isMoneyCredit } from "./cost.js";
 import { creditsLapsed, isCurrentBankedResetObservation } from "./credits.js";
 import { headroomHome } from "./paths.js";
-import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, type Policy } from "./policy.js";
+import { blockedLaneReason, defaultPolicy, isVisibilityOnly, paceDecision, reserveFor, type Policy } from "./policy.js";
 import { formatResetsIn, servedResetsIn } from "./resets.js";
 import { formatRatePercent, labelForMinutes, shortMeter } from "./status-view.js";
 import type { Observation, PaceState } from "./types.js";
@@ -164,6 +164,25 @@ function expiringCreditSegments(rows: Observation[], now: Date): string[] {
   });
 }
 
+/** Flags a weekly window with much left that is about to be lost, or that just got a free
+ * reset. Accounts are listed most constrained first, so these are the ones the length cap
+ * would drop; they lead the line instead. A policy reserve does not count as spare. */
+function spareWeekSegments(rows: Observation[], policy: Policy, freeResets: (meters: string[]) => string[], now: Date): string[] {
+  const freeResetMeters = new Set(freeResets([...new Set(rows.map((item) => item.meter_id))]));
+  return rows.filter((item) => isCandidate(item) && item.freshness === "fresh" && item.quantity?.unit === "percent" && item.window?.minutes === 10_080 && !item.metadata?.exhausted)
+    .map((item) => ({ item, hours: item.resets_at ? (Date.parse(item.resets_at) - now.getTime()) / 3_600_000 : Number.NaN }))
+    .filter(({ hours }) => hours > 0)
+    .sort((a, b) => a.hours - b.hours)
+    .flatMap(({ item, hours }) => {
+      const left = 100 - item.quantity!.used;
+      const spare = left - reserveFor(policy.reserve, item.meter_id);
+      const lost = spare - Math.max(0, item.burn_percent_per_hour ?? 0) * hours;
+      const name = sanitizeName(item.meter_id.replace(/:(?:all|main)$/, ""));
+      if (hours <= 24 && lost >= 25) return [`${name} ${Math.round(left)}% of the week unused, lost in ${formatResetsIn(hours * 3600)}`];
+      return freeResetMeters.has(item.meter_id) && spare >= 25 ? [`${name} got a free reset, ${Math.round(left)}% of the week left`] : [];
+    });
+}
+
 function segment(account: AgentLineAccount): string {
   if (account.state === "UNKNOWN") return `${account.name} UNKNOWN (${account.unknown_reason === "none" ? "no reading" : account.unknown_reason})`;
   const burn = account.burn_percent_per_hour;
@@ -197,7 +216,7 @@ function rank(account: AgentLineAccount): number {
  * shape). `principals` names every enabled, non-local account so one that has
  * never been read still shows up as UNKNOWN instead of vanishing.
  */
-export function buildAgentLine(observations: Observation[], policy: Policy, principals: string[], now = new Date(), marks: string[] = []): AgentLine {
+export function buildAgentLine(observations: Observation[], policy: Policy, principals: string[], now = new Date(), marks: string[] = [], freeResets: (meters: string[]) => string[] = () => []): AgentLine {
   const byPrincipal = new Map<string, Observation[]>();
   for (const name of principals) byPrincipal.set(name, []);
   for (const item of observations) {
@@ -212,7 +231,7 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   }
   const unconfirmed = [...byPrincipal.values()].flatMap((rows) => unconfirmedSegments(rows));
   accounts.sort((a, b) => rank(b) - rank(a) || (b.used_percent ?? 0) - (a.used_percent ?? 0) || a.name.localeCompare(b.name));
-  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], expiringCreditSegments([...byPrincipal.values()].flat(), now)), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
+  return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line: joinLine(accounts, [...marks, ...unconfirmed.map((item) => item.text)], [...spareWeekSegments([...byPrincipal.values()].flat(), policy, freeResets, now), ...expiringCreditSegments([...byPrincipal.values()].flat(), now)]), accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** temp file in the same directory, fsync, rename: a reader sees the old line

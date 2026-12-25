@@ -53,8 +53,11 @@ describe("early usage drops", () => {
       else expect(events).toEqual([expect.objectContaining({
         kind, origin: "inferred", confidence: 0.8, evidence_observation_ids: [baseline.id, current.id],
         reason: `usage dropped from ${Math.round(before)}% to ${Math.round(after)}% before the scheduled reset`,
-        metadata: kind === "usage_dropped" ? { used_percent: Math.round(after), previous_used_percent: Math.round(before) } : undefined,
+        metadata: before - after < 10 ? undefined : { used_percent: Math.round(after), previous_used_percent: Math.round(before),
+          ...(kind === "free_reset_used" ? { unscheduled: true, window_minutes: 10_080, resets_at: resetsAt } : {}) },
       })]);
+      // Real new capacity reaches gate, plan and fill; a 1% flicker near zero does not.
+      expect(store.recentUnscheduledResets(["codex-main:main"], new Date("2026-09-03T13:00:00Z"))).toHaveLength(before === 98 ? 1 : 0);
     } finally { store.close(); }
   });
 });

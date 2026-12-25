@@ -95,6 +95,9 @@ export function eventText(event: HeadroomEvent, evidence: Observation[] = [], si
       count == null ? `${principal} received a reset credit.` : `${principal} now has ${Math.round(count)}${expiry ? ` (expire ${expiry})` : ""}.`, "Use a credit when you need more capacity.");
     case "free_reset_used": return event.metadata?.credit_spent_on_free_plan === true
       ? "🚨 A reset credit was just spent on the free plan"
+      : event.metadata?.unscheduled ? message("🎁 Free reset",
+        `${meter} is back to ${event.metadata.used_percent ?? 0}% (was ${event.metadata.previous_used_percent}%) at ${formatClockTime(new Date(event.created_at))}.`,
+        `Use it before ${dateText(event.metadata.resets_at, true) ?? "the next reset"}: the normal reset time did not move, and what is left is lost then.`)
       : message("🎟️ Free reset used", `${name}${count == null ? " used a reset" : ` now has ${Math.round(count)} reset credits left`}.`, "Check the refreshed allowance before planning more work.");
     case "usage_dropped": return message("⬇️ Usage dropped early",
       `${meter} went from ${Math.round(event.metadata?.previous_used_percent ?? previous?.quantity?.used ?? 0)}% to ${Math.round(event.metadata?.used_percent ?? current?.quantity?.used ?? 0)}% with its reset time unchanged: part of the window was reset or the limit was raised.`,

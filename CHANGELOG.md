@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A free reset where the vendor empties a window early but keeps its reset time (Claude, Antigravity) now sends a notification by default, with the time the capacity is lost, and shows in the `gate`, `plan` and `fill` notices. It was recorded but never announced.
+- `headroom line` leads with a weekly window that will lose 25% or more unused within 24 hours, or that just got a free reset. The length cap used to drop exactly those accounts.
+
 - Large quota histories no longer make the daemon rank every reading during polls and status checks, keeping health replies responsive (#218).
 
 - A fresh window at 0% used with no reset instant (not yet started) now reads as HARVEST ("not started") in status and `headroom line`, and no longer makes the weekly plan-line gate unknown.

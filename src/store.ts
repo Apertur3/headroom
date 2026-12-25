@@ -1365,7 +1365,7 @@ export class HeadroomStore {
     const staleHours = Math.floor(elapsedMs / 3_600_000);
     const suffix = (base: string | null): string | null => stale ? `${base ? `${base}; ` : ""}baseline ${staleHours}h old` : base;
     const freeReset = (): void => { if (newUsed > 5 && baseline.source !== current.source) return; /* stale statusline 99% then /usage 60%: not a drop */ this.addEvent(newUsed <= 5 ? "free_reset_used" : "usage_dropped", "inferred", stale ? 0.5 : 0.8, evidence, current, suffix(`usage dropped from ${Math.round(oldUsed)}% to ${Math.round(newUsed)}% before the scheduled reset`), null, createdAt,
-      newUsed > 5 ? { used_percent: Math.round(newUsed), previous_used_percent: Math.round(oldUsed) } : undefined); };
+      newUsed > 5 || oldUsed - newUsed >= 10 ? { ...(newUsed <= 5 ? { unscheduled: true, window_minutes: current.window?.minutes ?? null, resets_at: current.resets_at! } : {}), used_percent: Math.round(newUsed), previous_used_percent: Math.round(oldUsed) } : undefined); };
     const windowMinutes = current.window?.minutes ?? null;
     if (this.failedGapBetween(current.meter_id, current.window, baseline.id, current.id)) {
       if (previousReset > Date.parse(baseline.fetched_at) && previousReset <= Date.parse(current.fetched_at)) {
@@ -2947,7 +2947,7 @@ export class HeadroomStore {
   }
 
   /**
-   * The most recent unscheduled reset_seen event (metadata.unscheduled,
+   * The most recent unscheduled reset or free reset event (metadata.unscheduled,
    * issue #20) for each of the given meters, within the last
    * UNSCHEDULED_RESET_HOURS -- what orchestrator-reads.ts's gate/plan/fill
    * build their own `notices` from. One row per meter, not per meter+window:
@@ -2959,7 +2959,7 @@ export class HeadroomStore {
     const since = new Date(now.getTime() - UNSCHEDULED_RESET_HOURS * 3_600_000).toISOString();
     const placeholders = meterIds.map(() => "?").join(",");
     const rows = this.prepared(`SELECT meter_id, MAX(created_at) AS created_at FROM events
-      WHERE kind = 'reset_seen' AND meter_id IN (${placeholders})
+      WHERE kind IN ('reset_seen', 'free_reset_used') AND meter_id IN (${placeholders})
         AND julianday(created_at) >= julianday(?)
         AND json_extract(metadata_json, '$.unscheduled') = 1
       GROUP BY meter_id ORDER BY meter_id ASC`).all(...meterIds, since);

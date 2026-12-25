@@ -569,10 +569,10 @@ function projectionItem(store: HeadroomStore, event: HeadroomEvent, evidence: Ob
   return { id: event.id, kind: event.kind, meter: event.meter_id, principal: event.principal_id, at: event.created_at, window_key: projection.window_key, delivery_identity: `pace_projection_conserve:${projection.window_key}:plain`, text: eventText(event, evidence, siblings), projection };
 }
 
-/** Overrides for a reset category take precedence over the reset_seen umbrella. */
+/** Overrides for a reset category take precedence over the reset_seen umbrella. A free reset (window emptied early, reset time kept) follows reset_unscheduled too. */
 export function wantsEvent(event: HeadroomEvent, config: NotifyConfig): boolean {
   if (event.kind === "plan_changed" || event.kind === "exhausted_reported" || event.kind === "exhausted_cleared" || event.metadata?.credit_spent_on_free_plan === true) return true;
-  if (event.kind !== "reset_seen") return config.events.includes(event.kind);
+  if (event.kind !== "reset_seen") { const names: string[] = [event.kind, ...(event.metadata?.unscheduled ? ["reset_unscheduled"] : [])]; return names.some((name) => config.events.includes(name)) && !names.some((name) => config.events_off.includes(name)); }
   const category = event.metadata?.unscheduled ? "reset_unscheduled"
     : event.metadata?.window_minutes === 300 ? "reset_scheduled_short"
     : event.metadata?.window_minutes === 10_080 ? "reset_scheduled_weekly" : "reset_seen";

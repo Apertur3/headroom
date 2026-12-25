@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveNotifyEvents, wantsEvent, type NotifyConfig } from "../src/notify.js";
 import { eventText, thresholdText } from "../src/notify-format.js";
 import type { EventKind, HeadroomEvent, Observation } from "../src/types.js";
 
@@ -17,6 +18,17 @@ const observation: Observation = {
 };
 
 describe("phone notification text", () => {
+  it("announces a free reset by default, with the time it is lost", () => {
+    const freeReset = event("free_reset_used", { origin: "inferred", metadata: { unscheduled: true, window_minutes: 10_080, used_percent: 0, previous_used_percent: 90, resets_at: new Date(Date.parse(at) + 3_600_000).toISOString() } });
+    expect(eventText(freeReset, [observation])).toMatch(/^🎁 Free reset\nClaude main weekly is back to 0% \(was 90%\) at 03:24\.\nUse it before \w+ \d+ 04:24: /);
+    const config = (on: string[], off: string[], preset: "calm" | "quiet" = "calm") => ({ preset, events_on: on, events_off: off, events: resolveNotifyEvents(preset, on, off) }) as NotifyConfig;
+    expect(wantsEvent(freeReset, config([], []))).toBe(true);
+    expect(wantsEvent(freeReset, config([], [], "quiet"))).toBe(true);
+    expect(wantsEvent(freeReset, config([], ["reset_unscheduled"]))).toBe(false);
+    expect(wantsEvent(freeReset, config([], ["free_reset_used"]))).toBe(false);
+    expect(wantsEvent(event("free_reset_used"), config([], []))).toBe(false);
+  });
+
   it("formats every stored event kind from fixed facts", () => {
     const evidence = [{ ...observation, metadata: { plan: "Pro" } }, observation];
     const texts = {
