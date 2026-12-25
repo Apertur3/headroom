@@ -4,7 +4,7 @@ import { readPolicy, readRouting, seedExampleConfig } from "./config.js";
 import { existsSync, realpathSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join, basename, delimiter, dirname } from "node:path";
+import { join, delimiter } from "node:path";
 import { pathToFileURL } from "node:url";
 import { appendDaemonLog, tailDaemonLog } from "./logs.js";
 import { completionCommand, printCompletionMeterIds, printCompletionPrincipalIds, COMPLETION_HELP } from "./completion.js";
@@ -22,7 +22,7 @@ import { codexResponseShape } from "./adapters/codex.js";
 import { pollAccounts } from "./collector.js";
 import { checkModelAvailability } from "./model-catalog.js";
 import { formatMeters, formatRatePercent, formatReset, label, renderStatus, statusViewOptions, STATUS_VIEW_FLAGS } from "./status-view.js";
-import { daemonRequest, socketPath, socketPathProblem, HeadroomDaemon } from "./daemon.js";
+import { socketPath, HeadroomDaemon } from "./daemon.js";
 import { disabledMeterReason, serveMcp } from "./mcp.js";
 import { NOTIFY_USAGE, notifyCommand } from "./notify.js";
 import { runSetup } from "./setup.js";
@@ -34,88 +34,53 @@ import { clearReserveEntry, parseUntil, setFreezeReservePct, upsertReserveEntry 
 import { checkHostHealth, hostGuardRefusal, hostGuardWarning, readHostGuardPolicy, type HostHealth } from "./host-health.js";
 import { withPaceInfo, withStatusInfo } from "./pace.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
-import { leaseSpendText, learnedCostText, buildCostEstimate, type CostEstimate, type LearnedCost } from "./cost.js";
+import { learnedCostText, buildCostEstimate, type CostEstimate, type LearnedCost } from "./cost.js";
 import { budgetPlanLeases, parseBudgetPlan } from "./budget-plan.js";
-import { isInboxKind, readInbox, sendInboxMessage, INBOX_KINDS, MAX_INBOX_MESSAGE_BYTES, type InboxKind, type InboxMessage } from "./inbox.js";
-import { parseTimerAt } from "./heartbeat.js";
 import { parseGateNeed, waitForReset, type FillClassFit, type GateNeed } from "./pacing.js";
 import { admitCanCost, fillFor, gateFor, pickDecidingObservation, planFor, rateLines, reserveSuspendedFor, routeFor, withSuspendedReserves, type RateLine, type RouteResult } from "./orchestrator-reads.js";
-import { AccountsMissingError, accountsPath, accountsToml, discoverAccounts, readAccounts, readAccountsOrEmpty, setAccountEnabled, writeDiscoveredAccounts } from "./registry.js";
+import { accountsPath, accountsToml, discoverAccounts, readAccounts, readAccountsOrEmpty, setAccountEnabled, writeDiscoveredAccounts } from "./registry.js";
 import { headroomHome, migrateLegacyHome, assertSafeAncestry } from "./paths.js";
 import { formatOverdueReset, formatResetsIn, resetsIn, withResetsIn } from "./resets.js";
-import { parseCreditExpiry, withCreditsLapsed } from "./credits.js";
+import { withCreditsLapsed } from "./credits.js";
 import { clean, readBoundedRegularFile, safeError, PROXY_UNSUPPORTED_NOTICE, safeOutputDirectory, applyProxyPolicy, withPolicyLock, writeExclusiveFile, writeFileAtomic } from "./security.js";
 import { describeServiceStart, installAndStartService, installService, uninstallService } from "./service.js";
 import { DAEMON_POST_STOP_EXIT_MS, DAEMON_STOP_DEADLINE_MS } from "./daemon-stop.js";
 import { modelTokenShare } from "./session-logs.js";
 import { normalizeDaemonTimers, validateDaemonHeartbeats, withContract, JSON_CONTRACT_VERSION, JSON_CONTRACT_DOC_PATH } from "./json-contract.js";
-import { HeadroomStore, safeHeadroomDirectory, type CreditBalance, type PlanDowngrade } from "./store.js";
-import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Heartbeat, type KnownModel, type Lease, type Observation, type HeadroomEvent, type ProviderAccount, type SpendRow, type Timer } from "./types.js";
+import { HeadroomStore, safeHeadroomDirectory, type PlanDowngrade } from "./store.js";
+import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Heartbeat, type Lease, type Observation, type ProviderAccount, type SpendRow, type Timer } from "./types.js";
 import { runUpdate, updateNoticeLine } from "./update.js";
 import { headroomVersion } from "./version.js";
+import { credits } from "./commands/credits.js";
+import { events, printEventsOutput } from "./commands/events.js";
+import { heartbeat } from "./commands/heartbeat.js";
+import { history } from "./commands/history.js";
+import { inbox, inboxLines } from "./commands/inbox.js";
+import { endedLeaseMessage, lease } from "./commands/lease.js";
+import { models, printModelsOutput } from "./commands/models.js";
+import { HEARTBEAT_HELP, INBOX_HELP, INBOX_SEND_HELP, MODELS_HELP, option, TIMER_HELP } from "./commands/options.js";
+import {
+  allowanceOption,
+  boundedNumberOption,
+  cacheReadNotice,
+  directReadNotice,
+  disabledMeterInList,
+  isAccountsMissingError,
+  NoAccountsConfiguredError,
+  NO_ACCOUNTS_MESSAGE,
+  readStdinText,
+  requestDaemon,
+  requestDaemonReadThrough,
+  requireConfiguredAccounts,
+  since,
+  statusObservations,
+  ttl,
+  unwrapAdditiveRpc,
+  unwrapRpc,
+} from "./commands/shared.js";
+import { timer } from "./commands/timer.js";
 
-function since(value: string | undefined): string {
-  const match = /^(\d+)(m|h|d)$/.exec(value ?? "24h");
-  if (!match) throw new Error("--since must be like 15m, 24h, or 7d");
-  const multiplier = match[2] === "m" ? 60_000 : match[2] === "h" ? 3_600_000 : 86_400_000;
-  return new Date(Date.now() - Number(match[1]) * multiplier).toISOString();
-}
-
-/** Only fall back to SQLite when no daemon socket exists. A socket which cannot
- * answer health is an operational problem, not permission to race its writer.
- * Every write/dispatch path (lease start, gate with a lease, `can --lease`,
- * `run`, and every other command not listed in requestDaemonReadThrough's own
- * doc comment) keeps calling this, unchanged. */
-/** An overlong socket path means no daemon can run, so the request falls back
- * to a direct read as before; say once on stderr why, never as an error. */
-let socketHintShown = false;
-function clientSocketPath(): string {
-  const path = socketPath();
-  if (!socketHintShown && socketPathProblem(path)) {
-    socketHintShown = true;
-    process.stderr.write("(daemon socket path is too long for this platform; set HEADROOM_HOME to a shorter directory, see headroom doctor)\n");
-  }
-  return path;
-}
-
-async function requestDaemon(method: string, params: Record<string, unknown> = {}): Promise<unknown | undefined> {
-  const request = await daemonRequest(clientSocketPath(), method, params);
-  if (request.status === "available") return request.result;
-  if (request.status === "unresponsive") throw new Error("Headroom daemon socket is present but health did not respond within 2s");
-  return undefined;
-}
-
-/** The three ways a read-only command's daemon request can come back:
- * answered live, no daemon at all (the existing no-daemon direct-read
- * fallback still applies), or a daemon that exists but would not answer
- * health even after one retry -- servable from the store's own last-written
- * rows, read-only, no poll, no write. */
-type DaemonReadOutcome = { kind: "available"; result: unknown } | { kind: "absent" } | { kind: "cache" };
-
-/**
- * The read-only counterpart of `requestDaemon`, for exactly the commands
- * that can still answer usefully from stored rows when a live daemon is slow:
- * `status` (including bare `headroom`), `history`, `events`, `rate`, and
- * `can` without `--lease`. Retries the health check once (a poll's own
- * synchronous write occasionally still runs past a single 2s budget under
- * host load -- see store.ts's `insertPoll`) before treating the daemon as
- * unresponsive; only then does the caller open `HeadroomStore.openReadOnly()`
- * and serve whatever is already stored, clearly flagged. Every write or
- * dispatch path (lease start, gate with a lease, `can --lease`, `run`) must
- * keep calling `requestDaemon` instead: this never changes what a fail-closed
- * caller decides, only what a read-only caller may still answer from.
- */
-async function requestDaemonReadThrough(method: string, params: Record<string, unknown> = {}): Promise<DaemonReadOutcome> {
-  const request = await daemonRequest(clientSocketPath(), method, params, 2_000, 30_000, undefined, 2);
-  if (request.status === "available") return { kind: "available", result: request.result };
-  if (request.status === "unresponsive") return { kind: "cache" };
-  return { kind: "absent" };
-}
-
-/** Mirrors `directReadNotice()`'s stderr-only convention: a script reading
- * only stdout never has to special-case this, and a human at a terminal
- * still sees it regardless of --json or the human-table view. */
-function cacheReadNotice(): void { process.stderr.write("(served from cache; daemon busy, not a fresh read)\n"); }
+export { endedLeaseMessage, inboxLines, isAccountsMissingError, NoAccountsConfiguredError, NO_ACCOUNTS_MESSAGE, printEventsOutput, printModelsOutput };
 
 export interface ThresholdWindow {
   meter_id: string;
@@ -138,124 +103,6 @@ export function thresholdReport(observations: Observation[], threshold: number):
 // The status rendering itself lives in status-view.ts; re-exported here so
 // every existing caller of `formatMeters` keeps its import path.
 export { formatMeters };
-
-async function history(argv: string[]): Promise<number> {
-  const meter = argv[0];
-  if (!meter) throw new Error("Usage: headroom history <meter> [--since 24h]");
-  // Unlike can/gate/plan/fill, history cannot create capacity -- it is a
-  // read of what was already stored. A disabled principal's history remains
-  // readable (docs/vendors.md), so there is no disabled guard here.
-  const at = argv.indexOf("--since");
-  const sinceValue = since(at >= 0 ? argv[at + 1] : undefined);
-  const outcome = await requestDaemonReadThrough("history", { meter, since: sinceValue });
-  if (outcome.kind === "available") { console.log(JSON.stringify(unwrapRpc(outcome.result))); return 0; }
-  if (outcome.kind === "cache") {
-    cacheReadNotice();
-    const store = await HeadroomStore.openReadOnly();
-    try { console.log(JSON.stringify(store.history(meter, sinceValue))); return 0; }
-    finally { store.close(); }
-  }
-  directReadNotice();
-  const store = await HeadroomStore.open();
-  try {
-    const items = store.history(meter, sinceValue);
-    store.audit("cli", "history", meter, "ok");
-    console.log(JSON.stringify(items));
-    return 0;
-  } finally { store.close(); }
-}
-
-async function events(argv: string[]): Promise<number> {
-  const at = argv.indexOf("--since");
-  const table = argv.includes("--table");
-  const sinceValue = since(at >= 0 ? argv[at + 1] : undefined);
-  const outcome = await requestDaemonReadThrough("events", { since: sinceValue });
-  if (outcome.kind === "available") { printEventsOutput(unwrapRpc(outcome.result) as HeadroomEvent[], table); return 0; }
-  if (outcome.kind === "cache") {
-    cacheReadNotice();
-    const store = await HeadroomStore.openReadOnly();
-    try { printEventsOutput(store.events(sinceValue), table); return 0; }
-    finally { store.close(); }
-  }
-  directReadNotice();
-  const store = await HeadroomStore.open();
-  try {
-    const items = store.events(sinceValue);
-    store.audit("cli", "events", null, "ok");
-    printEventsOutput(items, table);
-    return 0;
-  } finally { store.close(); }
-}
-
-/** The default output is always a JSON array, empty allowed, so a scripted
- * caller never has to special-case a quiet period. --table is the only path
- * to the human-readable rendering. */
-export function printEventsOutput(items: HeadroomEvent[], table: boolean): void {
-  if (!table) { console.log(JSON.stringify(items)); return; }
-  printEvents(items);
-}
-
-function printEvents(items: HeadroomEvent[]): void {
-  for (const item of items) {
-    const subject = item.meter_id ?? item.principal_id ?? "-";
-    const event = item.kind === "reset_seen" ? `reset seen ${formatReset(item.created_at)}`
-      : item.kind === "free_reset_used" || item.kind === "usage_dropped" ? `${item.kind === "usage_dropped" ? "usage dropped" : "free reset used"} ${formatReset(item.created_at)}${item.reason ? ` (${item.reason})` : ""}`
-      : item.kind;
-    console.log(`${subject}  ${event} (${item.origin}, ${Math.round(item.confidence * 100)}%)`);
-  }
-}
-
-async function models(argv: string[]): Promise<number> {
-  let principal: string | undefined;
-  let json = false;
-  let agent = false;
-  for (let index = 0; index < argv.length; index += 1) {
-    switch (argv[index]) {
-      case "--principal": {
-        const value = argv[index + 1];
-        if (principal !== undefined || !value || value.startsWith("-")) throw new Error(COMMAND_HELP.models);
-        principal = value;
-        index += 1;
-        break;
-      }
-      case "--json":
-        if (json) throw new Error(COMMAND_HELP.models);
-        json = true;
-        break;
-      case "--agent":
-        if (agent) throw new Error(COMMAND_HELP.models);
-        agent = true;
-        break;
-      default: throw new Error(COMMAND_HELP.models);
-    }
-  }
-  if (json && agent) throw new Error(COMMAND_HELP.models);
-  const request = await requestDaemon("models", principal ? { principal } : {});
-  if (request !== undefined) { printModelsOutput(unwrapRpc(request) as KnownModel[], json, agent); return 0; }
-  directReadNotice();
-  const store = await HeadroomStore.open();
-  try {
-    const items = store.knownModels(principal);
-    store.audit("cli", "models", principal ?? null, "ok");
-    printModelsOutput(items, json, agent);
-    return 0;
-  } finally { store.close(); }
-}
-
-/** The default output is always a JSON array, empty allowed -- same
- * contract as `printEventsOutput`. `--agent` is a dense, one-line-per-model
- * plain-text form (no header, no padding) for a token-frugal orchestrator
- * read; with neither flag this prints a human table instead. */
-export function printModelsOutput(items: KnownModel[], json: boolean, agent: boolean): void {
-  if (json) { console.log(JSON.stringify(items)); return; }
-  if (!items.length) { console.log(agent ? "no known models" : "No known models yet. A list appears after the first poll of a codex or claude principal."); return; }
-  for (const item of items) {
-    const status = item.retired_at ? `retired ${formatReset(item.retired_at)}` : `first seen ${formatReset(item.first_seen_at)}`;
-    if (agent) { console.log(`${item.principal_id} ${item.model_id} ${status}`); continue; }
-    const name = item.model_name ? ` "${item.model_name}"` : "";
-    console.log(`${item.principal_id}  ${item.model_id}${name}  (${item.vendor}, ${status})`);
-  }
-}
 
 async function can(argv: string[]): Promise<number> {
   const action = argv[0];
@@ -408,235 +255,6 @@ async function can(argv: string[]): Promise<number> {
   return decision.allowed ? 0 : 2;
 }
 
-function ttl(value: string | undefined, flag = "--ttl"): number {
-  const match = /^(\d+)(s|m|h|d)$/.exec(value ?? "30m");
-  if (!match) throw new Error(`${flag} must be like 5s, 30m, 2h, or 1d`);
-  const multiplier = match[2] === "s" ? 1000 : match[2] === "m" ? 60_000 : match[2] === "h" ? 3_600_000 : 86_400_000;
-  return Number(match[1]) * multiplier;
-}
-
-function option(argv: string[], name: string): string | undefined { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : undefined; }
-
-function allowanceOption(value: string | undefined): "pro_rata" | "fill" | undefined {
-  if (value === undefined) return undefined;
-  if (value === "pro_rata" || value === "fill") return value;
-  throw new Error("--allowance must be pro_rata or fill");
-}
-
-function boundedNumberOption(value: string | undefined, flag: string, minimum: number, maximum: number, exclusiveMinimum = false): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed > maximum || (exclusiveMinimum ? parsed <= minimum : parsed < minimum)) {
-    const range = maximum < Infinity ? `${minimum} through ${maximum}` : `greater than ${minimum}`;
-    throw new Error(`${flag} must be ${exclusiveMinimum ? `greater than ${minimum}` : range}`);
-  }
-  return parsed;
-}
-
-// Registry reads for the disabled-principal check use readAccountsOrEmpty(),
-// never a blanket swallowing .catch(): a missing accounts.toml (before the
-// first `accounts discover`) is a normal, well-defined "no accounts
-// configured" state, but a malformed or otherwise unreadable file must still
-// fail closed (propagate, which every caller below either lets reach
-// runCli's own error handling or folds into its own existing failure shape)
-// rather than silently reporting "nothing disabled" and risking admission of
-// a parked principal's stored capacity.
-/** Like disabledMeterReason, but for an action class's resolved list of
- * meters: names which specific meter is disabled (never just meters[0]),
- * since a decision built from this must report the actual deciding meter. */
-async function disabledMeterInList(meters: string[]): Promise<{ meter: string; reason: string } | undefined> {
-  const accounts = await readAccountsOrEmpty();
-  const meter = meters.find((item) => disabledPrincipalForMeter(accounts, item) !== undefined);
-  return meter ? { meter, reason: disabledPrincipalReason(disabledPrincipalForMeter(accounts, meter)!) } : undefined;
-}
-
-function printLeases(items: Lease[]): void {
-  for (const item of items) console.log(clean(`${item.id}  ${item.owner}  ${item.meter_id}  expect ${item.expected_percent ?? "-"}%  spent ${leaseSpendText(item, 2)}  ${item.ended_at ? item.ended_reason ?? "ended" : `expires ${item.expires_at}`}${item.note ? `  ${item.note}` : ""}`));
-}
-
-export function endedLeaseMessage(lease: Lease): string { return clean(lease.already_ended ? `already ended ${lease.id} (owner ${lease.owner})` : `ended ${lease.id} (owner ${lease.owner})`); }
-
-async function lease(argv: string[]): Promise<number> {
-  if (argv[0] === "start") {
-    const owner = option(argv, "--owner"); const meter = option(argv, "--meter"); const expect = option(argv, "--expect"); const note = option(argv, "--note"); const actionClass = option(argv, "--class");
-    if (!owner || !meter) throw new Error("Usage: headroom lease start --owner <name> --meter <meter_id> [--expect <percent>] [--ttl 30m] [--note ...] [--class <action-class>]");
-    // A write, not a read with its own "UNKNOWN" convention: refusing it the
-    // same way any other daemon-side lease_start rejection already would
-    // (an Error that runCli turns into the ordinary exit-1 failure shape)
-    // keeps this one refusal from inventing a second, undocumented shape.
-    const disabled = await disabledMeterReason(meter);
-    if (disabled) throw new Error(disabled);
-    const expected = expect === undefined ? null : Number(expect);
-    if (expected !== null && (!Number.isFinite(expected) || expected < 0 || expected > 100)) throw new Error("--expect must be 0 through 100");
-    const params = { owner, meter_id: meter, expected_percent: expected, ttl_ms: ttl(option(argv, "--ttl")), note: note ?? null, action_class: actionClass ?? null };
-    const request = await requestDaemon("lease_start", params);
-    if (request !== undefined) { console.log((unwrapRpc(request) as Lease).id); return 0; }
-    directReadNotice(); const store = await HeadroomStore.open(); try { const created = store.startLease(params.owner, params.meter_id, params.expected_percent, params.ttl_ms, params.note, new Date(), params.action_class); store.audit("cli", "lease_start", meter, "ok"); console.log(created.id); return 0; } finally { store.close(); }
-  }
-  if (argv[0] === "end") {
-    const id = argv[1]; const owner = option(argv, "--owner"); if (!id) throw new Error("Usage: headroom lease end <id> [--owner <name>] [--force]");
-    if (!owner) throw new Error("Usage: headroom lease end <id> --owner <name> [--force]");
-    try {
-      const params = { id, owner, force: argv.includes("--force") }; const request = await requestDaemon("lease_end", params);
-      if (request !== undefined) { console.log(endedLeaseMessage(unwrapRpc(request) as Lease)); return 0; }
-      directReadNotice(); const store = await HeadroomStore.open(); try { const ended = store.endLease(id, owner, params.force); store.audit("cli", params.force && ended.owner !== owner ? "lease_force_end" : "lease_end", params.force && ended.owner !== owner ? `${owner}->${ended.owner}` : ended.meter_id, "ok"); console.log(endedLeaseMessage(ended)); return 0; } finally { store.close(); }
-    } catch (error) {
-      // An owner mismatch is an expected refusal, not an opaque CLI failure.
-      console.error(safeError(error));
-      return 1;
-    }
-  }
-  if (argv[0] === "list") {
-    const asJson = argv.includes("--json");
-    const request = await requestDaemon("leases");
-    if (request !== undefined) {
-      const items = unwrapRpc(request) as Lease[];
-      if (asJson) { console.log(JSON.stringify(withContract({ leases: items }))); return 0; }
-      printLeases(items);
-      return 0;
-    }
-    directReadNotice(); const store = await HeadroomStore.open(); try { const items = store.leases(); store.audit("cli", "leases", null, "ok"); if (asJson) { console.log(JSON.stringify(withContract({ leases: items }))); return 0; } printLeases(items); return 0; } finally { store.close(); }
-  }
-  throw new Error("Usage: headroom lease <start|end|list> [--json]");
-}
-
-const HEARTBEAT_HELP = "Usage: headroom heartbeat --owner <name> --every <duration> [--resume \"<sentence>\"] | headroom heartbeat --owner <name> --stop | headroom heartbeat list [--json]";
-
-function printHeartbeats(items: Heartbeat[]): void {
-  if (!items.length) { console.log("no registered heartbeats"); return; }
-  for (const item of items) console.log(clean(`${item.owner}  every ${item.interval_ms}ms  last beat ${item.last_beat_at}${item.lapsed_since ? `  LAPSED since ${item.lapsed_since}` : ""}${item.resume_sentence ? `  resume: ${item.resume_sentence}` : ""}`));
-}
-
-/**
- * `headroom heartbeat`: an orchestrator's promise to beat at least every
- * `--every`, recorded in the daemon's own store -- the one process that
- * survives a crashed session. The daemon's own poll loop is what notices a
- * lapse; this command only ever records/refreshes/stops the promise or
- * lists it.
- */
-async function heartbeat(argv: string[]): Promise<number> {
-  if (argv[0] === "list") {
-    const asJson = argv.includes("--json");
-    const request = await requestDaemon("heartbeats");
-    if (request !== undefined) {
-      const items = validateDaemonHeartbeats(unwrapRpc(request)) as unknown as Heartbeat[];
-      if (asJson) { console.log(JSON.stringify(withContract({ heartbeats: items }))); return 0; }
-      printHeartbeats(items);
-      return 0;
-    }
-    directReadNotice();
-    const store = await HeadroomStore.open();
-    try {
-      const items = store.heartbeats();
-      store.audit("cli", "heartbeats", null, "ok");
-      if (asJson) { console.log(JSON.stringify(withContract({ heartbeats: items }))); return 0; }
-      printHeartbeats(items);
-      return 0;
-    } finally { store.close(); }
-  }
-  const owner = option(argv, "--owner");
-  if (!owner) throw new Error(HEARTBEAT_HELP);
-  if (argv.includes("--stop")) {
-    const params = { owner };
-    const request = await requestDaemon("heartbeat_stop", params);
-    if (request !== undefined) { const result = unwrapRpc(request) as { stopped: boolean }; console.log(result.stopped ? `stopped ${owner}` : `no heartbeat registered for ${owner}`); return 0; }
-    directReadNotice();
-    const store = await HeadroomStore.open();
-    try { const stopped = store.heartbeatStop(owner); store.audit("cli", "heartbeat_stop", owner, "ok"); console.log(stopped ? `stopped ${owner}` : `no heartbeat registered for ${owner}`); return 0; } finally { store.close(); }
-  }
-  const every = option(argv, "--every");
-  if (!every) throw new Error(HEARTBEAT_HELP);
-  const intervalMs = ttl(every, "--every");
-  // undefined (the flag was not passed at all) keeps whatever resume
-  // sentence a prior beat registered; store.heartbeatBeat treats an
-  // explicit --resume "" the same as any other non-empty string (a plain
-  // re-beat need not repeat one every time).
-  const resumeSentence = option(argv, "--resume");
-  const params = { owner, interval_ms: intervalMs, resume_sentence: resumeSentence };
-  const request = await requestDaemon("heartbeat_beat", params);
-  if (request !== undefined) { const item = unwrapRpc(request) as Heartbeat; console.log(`beat ${item.owner} (every ${item.interval_ms}ms)`); return 0; }
-  const store = await HeadroomStore.open();
-  // The warning fires only once the write itself has actually succeeded
-  // (after heartbeatBeat, not before it): printing it up front would claim
-  // "this is stored" even for a call heartbeatBeat's own validation goes on
-  // to reject (a blank owner, a non-positive interval).
-  try { const item = store.heartbeatBeat(owner, intervalMs, resumeSentence, new Date()); store.audit("cli", "heartbeat_beat", owner, "ok"); undeliveredWithoutDaemonWarning("heartbeat"); console.log(`beat ${item.owner} (every ${item.interval_ms}ms)`); return 0; } finally { store.close(); }
-}
-
-const TIMER_HELP = [
-  "Usage: headroom timer <set|list|clear>",
-  "  set:   headroom timer set --owner <name> --name <id> --at <ISO|+duration> --action \"<text>\" [--if-missed notify|drop]",
-  "  list:  headroom timer list [--owner <name>] [--json]",
-  "  clear: headroom timer clear --owner <name> --name <id>",
-].join("\n");
-
-function printTimers(items: Timer[]): void {
-  if (!items.length) { console.log("no pending timers"); return; }
-  for (const item of items) console.log(clean(`${item.owner}/${item.name}  at ${item.at}  if-missed ${item.if_missed}  ${item.action}`));
-}
-
-/**
- * `headroom timer`: a named wake-up the daemon fires (as one inbox entry to
- * its owner, never executed -- see src/heartbeat.ts's fireDueTimers) once
- * `--at` is due. `list` shows only pending timers (never fired, never
- * cleared); a fired or cleared one stays in the store for history but drops
- * out of this view, same as leases()'s activeOnly default.
- */
-async function timer(argv: string[]): Promise<number> {
-  if (argv[0] === "set") {
-    const owner = option(argv, "--owner");
-    const name = option(argv, "--name");
-    const atRaw = option(argv, "--at");
-    const action = option(argv, "--action");
-    const ifMissedRaw = option(argv, "--if-missed");
-    if (!owner || !name || !atRaw || !action) throw new Error(TIMER_HELP);
-    if (ifMissedRaw !== undefined && ifMissedRaw !== "notify" && ifMissedRaw !== "drop") throw new Error("--if-missed must be notify or drop");
-    const ifMissed = ifMissedRaw === "drop" ? "drop" : "notify";
-    const at = parseTimerAt(atRaw);
-    const params = { owner, name, at, action, if_missed: ifMissed };
-    const request = await requestDaemon("timer_set", params);
-    if (request !== undefined) { const item = unwrapRpc(request) as Timer; console.log(`set ${item.owner}/${item.name} at ${item.at}`); return 0; }
-    const store = await HeadroomStore.open();
-    // The warning fires only once the write itself has actually succeeded
-    // (after setTimer, not before it): printing it up front would claim
-    // "this is stored" even for a call setTimer's own validation goes on to
-    // reject (an invalid owner, an oversized action).
-    try { const item = store.setTimer(owner, name, at, action, ifMissed, new Date()); store.audit("cli", "timer_set", `${owner}:${name}`, "ok"); undeliveredWithoutDaemonWarning("timer"); console.log(`set ${item.owner}/${item.name} at ${item.at}`); return 0; } finally { store.close(); }
-  }
-  if (argv[0] === "clear") {
-    const owner = option(argv, "--owner");
-    const name = option(argv, "--name");
-    if (!owner || !name) throw new Error(TIMER_HELP);
-    const params = { owner, name };
-    const request = await requestDaemon("timer_clear", params);
-    if (request !== undefined) { const result = unwrapRpc(request) as { cleared: boolean }; console.log(result.cleared ? `cleared ${owner}/${name}` : `no timer ${owner}/${name}`); return 0; }
-    directReadNotice();
-    const store = await HeadroomStore.open();
-    try { const cleared = store.clearTimer(owner, name); store.audit("cli", "timer_clear", `${owner}:${name}`, "ok"); console.log(cleared ? `cleared ${owner}/${name}` : `no timer ${owner}/${name}`); return 0; } finally { store.close(); }
-  }
-  if (argv[0] === "list") {
-    const owner = option(argv, "--owner");
-    const asJson = argv.includes("--json");
-    const request = await requestDaemon("timer_list", { owner });
-    if (request !== undefined) {
-      const items = normalizeDaemonTimers(unwrapRpc(request)) as unknown as Timer[];
-      if (asJson) { console.log(JSON.stringify(withContract({ timers: items }))); return 0; }
-      printTimers(items);
-      return 0;
-    }
-    directReadNotice();
-    const store = await HeadroomStore.open();
-    try {
-      const items = store.timers(owner);
-      store.audit("cli", "timer_list", owner ?? null, "ok");
-      if (asJson) { console.log(JSON.stringify(withContract({ timers: items }))); return 0; }
-      printTimers(items);
-      return 0;
-    } finally { store.close(); }
-  }
-  throw new Error(TIMER_HELP);
-}
-
 async function cost(argv: string[]): Promise<number> {
   const actionClass = argv[0] && !argv[0].startsWith("--") ? argv[0] : undefined;
   const asJson = argv.includes("--json");
@@ -756,20 +374,6 @@ async function report(argv: string[]): Promise<number> {
   finally { store.close(); }
   console.log(`${meter} exhausted${until ? `; resets ${until}` : ""}`);
   return 0;
-}
-
-function printCredits(items: CreditBalance[]): void {
-  if (!items.length) { console.log("no credits meters"); return; }
-  for (const item of items) {
-    const expiry = item.expires_at ? ` ${item.expires_at}` : "";
-    console.log(`${item.meter}  ${item.lapsed ? `${item.available} expired${expiry}` : `${item.available} available${expiry}`}  source ${item.source}`);
-  }
-}
-
-async function configuredCreditPrincipal(principal: string): Promise<void> {
-  const account = (await readAccountsOrEmpty()).find((item) => item.name === principal);
-  if (!account) throw new Error(`unknown principal: ${principal}`);
-  if (!isAccountEnabled(account)) throw new Error(disabledPrincipalReason(account.name));
 }
 
 const POLICY_USAGE = [
@@ -960,61 +564,6 @@ async function policyCommand(argv: string[]): Promise<number> {
   throw new Error(POLICY_USAGE);
 }
 
-/** A manual credits write goes through the daemon when it owns the database,
- * so status's cached read sees it immediately; otherwise it uses the same
- * store method directly. Both paths return the one current balance shape. */
-async function credits(argv: string[]): Promise<number> {
-  const command = argv[0];
-  const asJson = argv.includes("--json");
-  if (!command || command === "--json") {
-    if (argv.some((value) => value !== "--json")) throw new Error("Usage: headroom credits [--json]");
-    const enabledPrincipalIds = new Set((await readAccountsOrEmpty()).filter(isAccountEnabled).map((account) => account.name));
-    const request = await requestDaemon("credits");
-    let items: CreditBalance[];
-    if (request !== undefined) items = unwrapRpc(request) as CreditBalance[];
-    else {
-      const store = await HeadroomStore.open();
-      try { items = store.credits(); store.audit("cli", "credits", null, "ok"); }
-      finally { store.close(); }
-    }
-    items = items.filter((item) => enabledPrincipalIds.has(item.meter.split(":", 1)[0]));
-    if (asJson) console.log(JSON.stringify(withContract({ credits: items })));
-    else printCredits(items);
-    return 0;
-  }
-  if (command !== "set" && command !== "clear") throw new Error("Usage: headroom credits <set|clear> --principal <name> [--available <n> --expires <YYYY-MM-DD or ISO instant>] [--json]");
-  const principal = option(argv, "--principal");
-  if (!principal) throw new Error("--principal is required");
-  await configuredCreditPrincipal(principal);
-  let result: CreditBalance;
-  if (command === "set") {
-    const rawAvailable = option(argv, "--available");
-    const rawExpiry = option(argv, "--expires");
-    const available = rawAvailable === undefined ? Number.NaN : Number(rawAvailable);
-    if (!Number.isFinite(available) || available < 0 || !Number.isInteger(available)) throw new Error("--available must be a non-negative whole number");
-    if (!rawExpiry) throw new Error("--expires is required");
-    const expires = parseCreditExpiry(rawExpiry);
-    const request = await requestDaemon("credits_set", { principal, available, expires });
-    if (request !== undefined) result = unwrapRpc(request) as CreditBalance;
-    else {
-      const store = await HeadroomStore.open();
-      try { store.recordManualCredits(principal, available, expires); result = store.credits().find((item) => item.meter === `${principal}:credits`)!; store.audit("cli", "credits_set", principal, "ok"); }
-      finally { store.close(); }
-    }
-  } else {
-    const request = await requestDaemon("credits_clear", { principal });
-    if (request !== undefined) result = unwrapRpc(request) as CreditBalance;
-    else {
-      const store = await HeadroomStore.open();
-      try { store.clearManualCredits(principal); result = store.credits().find((item) => item.meter === `${principal}:credits`)!; store.audit("cli", "credits_clear", principal, "ok"); }
-      finally { store.close(); }
-    }
-  }
-  if (asJson) console.log(JSON.stringify(withContract({ credit: result })));
-  else printCredits([result]);
-  return 0;
-}
-
 async function ack(argv: string[]): Promise<number> {
   if (argv[0] !== "plan" || !argv[1]) throw new Error("Usage: headroom ack plan <principal>");
   const store = await HeadroomStore.open();
@@ -1146,8 +695,6 @@ async function run(argv: string[]): Promise<number> {
 }
 
 const SPEND_HELP = "Usage: headroom spend [--meter <meter_id>] [--owner <name>] [--since 24h] [--json]";
-const INBOX_HELP = "Usage: headroom inbox --session <session-id> [--since <epoch-ms>] [--json]";
-const INBOX_SEND_HELP = "Usage: headroom inbox send --to <session-id> --kind <budget|note|handoff> (--file <path> | --text <text>) [--from <session-id>]";
 const PLAN_IMPORT_HELP = "Usage: headroom plan import <file>";
 
 /** The " attributed to X ..%" tail `rate --owner` adds to a burn line. Empty
@@ -1190,44 +737,6 @@ async function spend(argv: string[]): Promise<number> {
   if (asJson) { console.log(JSON.stringify(rows)); return 0; }
   if (!rows.length) { console.log(`no attributed spend since ${sinceIso}`); return 0; }
   for (const line of spendLines(rows)) console.log(line);
-  return 0;
-}
-
-export function inboxLines(result: { messages: InboxMessage[]; remaining: number }): string[] {
-  const lines = result.messages.map((message) => clean(`${message.at}  ${message.kind}  from ${message.from ?? "-"}  ${typeof message.body === "string" ? message.body : JSON.stringify(message.body)}`));
-  if (result.remaining) lines.push(`(${result.remaining} more message${result.remaining === 1 ? "" : "s"} still queued; run inbox again)`);
-  return lines;
-}
-
-/**
- * `headroom inbox`: the hand-off channel between orchestrators sharing an
- * account. Reading is destructive by design -- each message is renamed with a
- * `.read` suffix once its content has been printed -- so two reads of the
- * same inbox never both act on the same hand-off.
- */
-async function inbox(argv: string[]): Promise<number> {
-  if (argv[0] === "send") {
-    const to = option(argv, "--to");
-    const kind = option(argv, "--kind");
-    const file = option(argv, "--file");
-    const text = option(argv, "--text");
-    if (!to || !kind) throw new Error(INBOX_SEND_HELP);
-    if (!isInboxKind(kind)) throw new Error(`--kind must be one of ${INBOX_KINDS.join(", ")}`);
-    if ((file === undefined) === (text === undefined)) throw new Error("pass exactly one of --file or --text");
-    const body = file !== undefined ? await readBoundedRegularFile(file, MAX_INBOX_MESSAGE_BYTES) : text!;
-    const sent = await sendInboxMessage({ to, kind: kind as InboxKind, text: body, from: option(argv, "--from") ?? null });
-    console.log(`sent ${sent.file} to ${sent.session}`);
-    return 0;
-  }
-  const session = option(argv, "--session");
-  if (!session) throw new Error(INBOX_HELP);
-  const sinceValue = option(argv, "--since");
-  const sinceEpoch = sinceValue === undefined ? undefined : Number(sinceValue);
-  if (sinceEpoch !== undefined && (!Number.isFinite(sinceEpoch) || sinceEpoch < 0)) throw new Error("--since must be milliseconds since the epoch");
-  const result = await readInbox({ session, since: sinceEpoch });
-  if (argv.includes("--json")) { console.log(JSON.stringify(withContract(result))); return 0; }
-  if (!result.messages.length) { console.log(`no unread messages for ${result.session}`); return 0; }
-  for (const line of inboxLines(result)) console.log(line);
   return 0;
 }
 
@@ -1756,52 +1265,6 @@ async function responseShape(argv: string[]): Promise<number> {
   return 0;
 }
 
-/** A genuine JSON-RPC error reply is the FULL envelope (`{jsonrpc, id,
- * error}`) -- daemon.ts's rpc() only ever hands that whole object back on an
- * error; on success it hands back just `reply.result`. A domain-level
- * success result that happens to carry its own plain "error" field (e.g.
- * plan's `{meter, error: "..."}`) never has a top-level `jsonrpc`, so
- * checking for `error` alone used to mistake that domain shape for an RPC
- * failure and discard its real message behind a generic fallback. */
-function unwrapRpc(value: unknown): unknown {
-  if (value && typeof value === "object" && "jsonrpc" in value && "error" in value) {
-    const error = (value as { error?: { message?: unknown } }).error;
-    throw new Error(typeof error?.message === "string" ? error.message : "Daemon request failed");
-  }
-  return value;
-}
-
-/**
- * `heartbeats` and `timer_list` are additive RPCs a pre-0.2.0 daemon has
- * never heard of: it answers both with a plain JSON-RPC `-32601 Method not
- * found`, which plain `unwrapRpc` (correctly) turns into a thrown error for
- * every other RPC. For exactly these two optional, additive reads that would
- * break `status`/`observe` against an otherwise perfectly healthy older
- * daemon over nothing worse than "it predates this feature" -- so `-32601`
- * here is treated the same as "no heartbeats/timers registered", an empty
- * array, while every other error (a genuine handler failure, a different
- * JSON-RPC code, anything else) still propagates exactly like unwrapRpc's
- * own callers expect. A non-error reply that is not an array is likewise
- * never folded into "none registered": it is a protocol error (a malformed
- * or otherwise unexpected reply shape), not a compatibility gap, so this
- * throws on it too rather than returning it as-is for a caller to
- * (possibly) silently discard. */
-function unwrapAdditiveRpc(value: unknown): unknown[] {
-  if (value && typeof value === "object" && "jsonrpc" in value && "error" in value) {
-    const error = (value as { error?: { code?: unknown } }).error;
-    if (error && typeof error === "object" && error.code === -32601) return [];
-  }
-  const unwrapped = unwrapRpc(value);
-  if (!Array.isArray(unwrapped)) throw new Error("Daemon reply was not an array");
-  return unwrapped;
-}
-
-function statusObservations(value: unknown): Observation[] {
-  if (Array.isArray(value)) return value as Observation[]; // pre-#73 daemon
-  if (value && typeof value === "object" && Array.isArray((value as { observations?: unknown }).observations)) return (value as { observations: Observation[] }).observations;
-  throw new Error("Daemon status response is invalid");
-}
-
 /**
  * policy.ts's meterDecision() already builds its own reason as
  * "<window label> STATE (<detail>)" for a window whose state has no bare
@@ -1840,28 +1303,6 @@ function printCan(decision: CanDecision, cost: CostEstimate, leasedId: string | 
     console.log(`cost: ${cost.source} ${bound}${cost.expected_percent.toFixed(1)}%${bound ? " (conservative)" : ""}${iqr}, confidence ${cost.confidence}${maxMore}`);
   }
   if (leasedId) console.log(`leased ${leasedId}`);
-}
-
-function directReadNotice(): void { process.stderr.write("(direct read, no daemon)\n"); }
-
-/** `heartbeat` and `timer set` both write a row a daemon is meant to act on
- * later (lapse-checking a heartbeat, firing a timer): with no daemon
- * running, that row is stored but nothing will ever notice it lapse or come
- * due until one starts. directReadNotice()'s generic "(direct read, no
- * daemon)" does not say that, so these two writes get their own explicit
- * warning instead of silently looking like they succeeded end to end. */
-function undeliveredWithoutDaemonWarning(kind: "heartbeat" | "timer"): void {
-  process.stderr.write(`(no daemon running -- this ${kind} is stored but nothing will ${kind === "heartbeat" ? "watch for a lapse" : "deliver it when due"} until a daemon starts)\n`);
-}
-
-function readStdinText(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let data = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk: string) => { data += chunk; });
-    process.stdin.on("end", () => resolve(data));
-    process.stdin.on("error", reject);
-  });
 }
 
 /** Runs the operator's own prior statusLine command (--chain), feeding it the
@@ -2226,7 +1667,7 @@ export const COMMAND_HELP: Readonly<Record<string, string>> = {
   dashboard: "Usage: headroom dashboard (alias: top) [--interval <s>] [--once] [--no-color] [--verbose] [--ascii] [--html <path>] [--force]",
   can: "Usage: headroom can <action-class> --owner <name> [--allow-unknown] [--expect <percent>] [--lease] [--ttl 30m] [--json]",
   events: "Usage: headroom events [--since 24h] [--table]",
-  models: "Usage: headroom models [--principal <id>] [--json|--agent]",
+  models: MODELS_HELP,
   history: "Usage: headroom history <meter> [--since 24h]",
   lease: [
     "Usage: headroom lease <start|end|list>",
@@ -2449,46 +1890,6 @@ export function isMainModule(metaUrl: string, argv1: string | undefined): boolea
   if (!argv1) return false;
   try { return metaUrl === pathToFileURL(realpathSync(argv1)).href; }
   catch { return false; }
-}
-
-function sameMissingFile(left: string, right: string): boolean {
-  if (left === right) return true;
-  try {
-    return basename(left) === basename(right)
-      && realpathSync.native(dirname(left)) === realpathSync.native(dirname(right));
-  } catch { return false; }
-}
-
-export const NO_ACCOUNTS_MESSAGE = "No accounts configured yet. Run `headroom accounts discover` (or `headroom setup`) to find your Claude and Codex logins.";
-
-/** Nothing is configured, so there is no capacity to report or grant. Carries
- * its own exit code: 2 for the decision commands (can, gate, route: "no",
- * never a fake yes), 1 for the reading commands. */
-export class NoAccountsConfiguredError extends Error {
-  constructor(readonly exitCode: number) { super(NO_ACCOUNTS_MESSAGE); this.name = "NoAccountsConfiguredError"; }
-}
-
-/** Throws when accounts.toml is absent or lists no account. Any other read
- * failure (malformed file, unsafe path) is left for the command's own read to
- * report, so it still fails closed with its own message. */
-async function requireConfiguredAccounts(exitCode: number): Promise<void> {
-  let accounts: Account[];
-  try { accounts = await readAccounts(); }
-  catch (error: unknown) { if (isAccountsMissingError(error)) throw new NoAccountsConfiguredError(exitCode); return; }
-  if (!accounts.length) throw new NoAccountsConfiguredError(exitCode);
-}
-
-/** True only for the exact ENOENT a fresh install produces the first time any
- * command reads accounts.toml -- never for a symlink/permission failure or an
- * ENOENT on some other path, which must still surface as a real error. */
-export function isAccountsMissingError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error instanceof AccountsMissingError) return true;
-  const errno = error as NodeJS.ErrnoException;
-  if (errno.code !== "ENOENT" || typeof errno.path !== "string") return false;
-  // Compare through the directory's real path: Windows may report a short
-  // (8.3) form of the temp directory, and both forms name the same file.
-  return sameMissingFile(errno.path, accountsPath());
 }
 
 /**
