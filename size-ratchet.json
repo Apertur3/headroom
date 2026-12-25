@@ -3,7 +3,7 @@
   "src/cli.ts": 2526,
   "src/daemon.ts": 1604,
   "src/notify.ts": 1204,
-  "src/store.ts": 3185,
+  "src/store.ts": 2865,
   "src/usage-store.ts": 1205,
   "test/dashboard.test.ts": 1043,
   "test/heartbeat.test.ts": 1319,
