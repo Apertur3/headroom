@@ -188,3 +188,18 @@ export function credentialPath(vendor: "claude" | "codex" | "antigravity" | "gem
     : "oauth_creds.json";
   return joinForPlatform(values(options).platform, directory, filename);
 }
+
+/**
+ * Claude Code's own config file for a profile: `<home>/.claude.json` for the
+ * default `~/.claude` profile (a legacy sibling of the `.claude` directory,
+ * not inside it), or `<CLAUDE_CONFIG_DIR>/.claude.json` for any other
+ * profile. Verified against this machine's real files, not just the vendor's
+ * docs: `~/.claude/.claude.json` (inside the default directory) exists too,
+ * but is a different, older artifact with no `mcpServers` key -- only the
+ * path this function returns is the one Claude Code itself reads and writes
+ * MCP registrations to.
+ */
+export function claudeConfigJsonPath(location: string, home = homedir()): string {
+  const directory = resolve(location);
+  return directory === resolve(home, ".claude") ? join(home, ".claude.json") : join(directory, ".claude.json");
+}

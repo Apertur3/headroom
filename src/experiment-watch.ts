@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { claudeConfigJsonPath } from "./doctor.js";
+import { claudeConfigJsonPath } from "./paths.js";
 import type { NotifyItem } from "./notify.js";
 import type { HeadroomStore } from "./store.js";
 

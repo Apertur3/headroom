@@ -1,6 +1,5 @@
 import { lstat, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { CLAUDE_GRANT_LAPSED_PREFIX, parseClaudeCredential, claudeKeychainMetadata, CLAUDE_KEYCHAIN_INACCESSIBLE_REASON, claudeLoggedOutFix, claudeServiceName, formatLocalTimestamp, isClaudeKeychainInaccessibleReason, isClaudeLoggedOutReason, probeSigningIdentity, resolveProbePath, syncClaudeProbeState } from "./adapters/claude.js";
 import { findStaleLanes, laneAgeText } from "./canary.js";
 import { parseBundleFlag, writeDoctorBundle } from "./bundle.js";
@@ -15,7 +14,7 @@ import { checkedSocketPath, daemonRequest, legacyPipeFallback } from "./daemon.j
 import { engineStatus } from "./engine/codexbar/install.js";
 import { nativeEnginePath } from "./engine/native/run.js";
 import { daemonLogPath } from "./logs.js";
-import { credentialPath, headroomHome } from "./paths.js";
+import { claudeConfigJsonPath, credentialPath, headroomHome } from "./paths.js";
 import { isOrphanedAgentProcess, listProcesses, type ProcessEntry } from "./process-tree.js";
 import { checkHostHealth, defaultHostGuardPolicy, readHostGuardPolicy, type HostGuardPolicy, type HostHealth } from "./host-health.js";
 import { CURRENT_SCHEMA_VERSION } from "./migrations.js";
@@ -443,20 +442,7 @@ async function agentHookCheck(home: string): Promise<DoctorCheck> {
   }
 }
 
-/**
- * Claude Code's own config file for a profile: `<home>/.claude.json` for the
- * default `~/.claude` profile (a legacy sibling of the `.claude` directory,
- * not inside it), or `<CLAUDE_CONFIG_DIR>/.claude.json` for any other
- * profile. Verified against this machine's real files, not just the vendor's
- * docs: `~/.claude/.claude.json` (inside the default directory) exists too,
- * but is a different, older artifact with no `mcpServers` key -- only the
- * path this function returns is the one Claude Code itself reads and writes
- * MCP registrations to.
- */
-export function claudeConfigJsonPath(location: string, home = homedir()): string {
-  const directory = resolve(location);
-  return directory === resolve(home, ".claude") ? join(home, ".claude.json") : join(directory, ".claude.json");
-}
+export { claudeConfigJsonPath };
 
 /** Where a profile's `.claude.json` holds a `headroom` MCP entry. User scope is the top-level
  * `mcpServers` (visible from every directory); local scope, the `claude mcp add` default, is

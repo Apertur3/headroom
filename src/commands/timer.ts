@@ -3,14 +3,10 @@ import { normalizeDaemonTimers, withContract } from "../json-contract.js";
 import { clean } from "../security.js";
 import { HeadroomStore } from "../store.js";
 import type { Timer } from "../types.js";
-import { directReadNotice, option, requestDaemon, undeliveredWithoutDaemonWarning, unwrapRpc } from "./shared.js";
+import { option, TIMER_HELP } from "./options.js";
+import { directReadNotice, requestDaemon, undeliveredWithoutDaemonWarning, unwrapRpc } from "./shared.js";
 
-export const TIMER_HELP = [
-  "Usage: headroom timer <set|list|clear>",
-  "  set:   headroom timer set --owner <name> --name <id> --at <ISO|+duration> --action \"<text>\" [--if-missed notify|drop]",
-  "  list:  headroom timer list [--owner <name>] [--json]",
-  "  clear: headroom timer clear --owner <name> --name <id>",
-].join("\n");
+export { TIMER_HELP };
 
 function printTimers(items: Timer[]): void {
   if (!items.length) { console.log("no pending timers"); return; }

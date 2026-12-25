@@ -4,7 +4,8 @@ import { disabledMeterReason } from "../mcp.js";
 import { clean, safeError } from "../security.js";
 import { HeadroomStore } from "../store.js";
 import type { Lease } from "../types.js";
-import { directReadNotice, option, requestDaemon, ttl, unwrapRpc } from "./shared.js";
+import { option } from "./options.js";
+import { directReadNotice, requestDaemon, ttl, unwrapRpc } from "./shared.js";
 
 function printLeases(items: Lease[]): void {
   for (const item of items) console.log(clean(`${item.id}  ${item.owner}  ${item.meter_id}  expect ${item.expected_percent ?? "-"}%  spent ${leaseSpendText(item, 2)}  ${item.ended_at ? item.ended_reason ?? "ended" : `expires ${item.expires_at}`}${item.note ? `  ${item.note}` : ""}`));

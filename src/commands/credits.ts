@@ -3,7 +3,8 @@ import { withContract } from "../json-contract.js";
 import { readAccountsOrEmpty } from "../registry.js";
 import { HeadroomStore, type CreditBalance } from "../store.js";
 import { disabledPrincipalReason, isAccountEnabled } from "../types.js";
-import { option, requestDaemon, unwrapRpc } from "./shared.js";
+import { option } from "./options.js";
+import { requestDaemon, unwrapRpc } from "./shared.js";
 
 function printCredits(items: CreditBalance[]): void {
   if (!items.length) { console.log("no credits meters"); return; }

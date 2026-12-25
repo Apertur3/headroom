@@ -1,10 +1,9 @@
 import { isInboxKind, readInbox, sendInboxMessage, INBOX_KINDS, MAX_INBOX_MESSAGE_BYTES, type InboxKind, type InboxMessage } from "../inbox.js";
 import { withContract } from "../json-contract.js";
 import { clean, readBoundedRegularFile } from "../security.js";
-import { option } from "./shared.js";
+import { INBOX_HELP, INBOX_SEND_HELP, option } from "./options.js";
 
-export const INBOX_HELP = "Usage: headroom inbox --session <session-id> [--since <epoch-ms>] [--json]";
-export const INBOX_SEND_HELP = "Usage: headroom inbox send --to <session-id> --kind <budget|note|handoff> (--file <path> | --text <text>) [--from <session-id>]";
+export { INBOX_HELP, INBOX_SEND_HELP };
 
 export function inboxLines(result: { messages: InboxMessage[]; remaining: number }): string[] {
   const lines = result.messages.map((message) => clean(`${message.at}  ${message.kind}  from ${message.from ?? "-"}  ${typeof message.body === "string" ? message.body : JSON.stringify(message.body)}`));

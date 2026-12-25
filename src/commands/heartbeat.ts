@@ -2,9 +2,10 @@ import { validateDaemonHeartbeats, withContract } from "../json-contract.js";
 import { clean } from "../security.js";
 import { HeadroomStore } from "../store.js";
 import type { Heartbeat } from "../types.js";
-import { directReadNotice, option, requestDaemon, ttl, undeliveredWithoutDaemonWarning, unwrapRpc } from "./shared.js";
+import { HEARTBEAT_HELP, option } from "./options.js";
+import { directReadNotice, requestDaemon, ttl, undeliveredWithoutDaemonWarning, unwrapRpc } from "./shared.js";
 
-export const HEARTBEAT_HELP = "Usage: headroom heartbeat --owner <name> --every <duration> [--resume \"<sentence>\"] | headroom heartbeat --owner <name> --stop | headroom heartbeat list [--json]";
+export { HEARTBEAT_HELP };
 
 function printHeartbeats(items: Heartbeat[]): void {
   if (!items.length) { console.log("no registered heartbeats"); return; }

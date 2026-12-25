@@ -86,7 +86,7 @@ export function ttl(value: string | undefined, flag = "--ttl"): number {
   return Number(match[1]) * multiplier;
 }
 
-export function option(argv: string[], name: string): string | undefined { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : undefined; }
+export { option } from "./options.js";
 
 export function allowanceOption(value: string | undefined): "pro_rata" | "fill" | undefined {
   if (value === undefined) return undefined;

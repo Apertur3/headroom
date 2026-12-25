@@ -53,11 +53,12 @@ import { runUpdate, updateNoticeLine } from "./update.js";
 import { headroomVersion } from "./version.js";
 import { credits } from "./commands/credits.js";
 import { events, printEventsOutput } from "./commands/events.js";
-import { heartbeat, HEARTBEAT_HELP } from "./commands/heartbeat.js";
+import { heartbeat } from "./commands/heartbeat.js";
 import { history } from "./commands/history.js";
-import { inbox, inboxLines, INBOX_HELP, INBOX_SEND_HELP } from "./commands/inbox.js";
+import { inbox, inboxLines } from "./commands/inbox.js";
 import { endedLeaseMessage, lease } from "./commands/lease.js";
-import { models, MODELS_HELP, printModelsOutput } from "./commands/models.js";
+import { models, printModelsOutput } from "./commands/models.js";
+import { HEARTBEAT_HELP, INBOX_HELP, INBOX_SEND_HELP, MODELS_HELP, option, TIMER_HELP } from "./commands/options.js";
 import {
   allowanceOption,
   boundedNumberOption,
@@ -67,7 +68,6 @@ import {
   isAccountsMissingError,
   NoAccountsConfiguredError,
   NO_ACCOUNTS_MESSAGE,
-  option,
   readStdinText,
   requestDaemon,
   requestDaemonReadThrough,
@@ -78,7 +78,7 @@ import {
   unwrapAdditiveRpc,
   unwrapRpc,
 } from "./commands/shared.js";
-import { timer, TIMER_HELP } from "./commands/timer.js";
+import { timer } from "./commands/timer.js";
 
 export { endedLeaseMessage, inboxLines, isAccountsMissingError, NoAccountsConfiguredError, NO_ACCOUNTS_MESSAGE, printEventsOutput, printModelsOutput };
 

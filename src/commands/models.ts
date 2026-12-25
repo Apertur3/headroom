@@ -1,9 +1,10 @@
 import { formatReset } from "../status-view.js";
 import { HeadroomStore } from "../store.js";
 import type { KnownModel } from "../types.js";
+import { MODELS_HELP } from "./options.js";
 import { directReadNotice, requestDaemon, unwrapRpc } from "./shared.js";
 
-export const MODELS_HELP = "Usage: headroom models [--principal <id>] [--json|--agent]";
+export { MODELS_HELP };
 
 export async function models(argv: string[]): Promise<number> {
   let principal: string | undefined;
