@@ -250,7 +250,7 @@ export function buildAgentLine(observations: Observation[], policy: Policy, prin
   // shrink to name and state before the last lead gives way.
   const heldBack = listed.filter((account) => account.state === "FREEZE" || account.state === "CONSERVE").at(-1);
   const options = ([[2, false], [1, false], [1, true], [0, true]] as const).map(([leads, short]) => ({ text: lineWith(leads, short), short }));
-  const line = (options.find(({ text, short }) => !heldBack || text.includes(segment(heldBack, short))) ?? options[2]!).text;
+  const line = (options.find(({ text, short }) => !heldBack || text.replace("[Headroom] ", "").split(" · ").includes(segment(heldBack, short))) ?? options[2]!).text;
   return { schema: LINE_SCHEMA, observed_at: now.toISOString(), line, accounts, ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 

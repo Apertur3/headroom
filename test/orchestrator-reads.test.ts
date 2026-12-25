@@ -247,12 +247,12 @@ describe("HARVEST MAX with many jobs running", () => {
       const startNine = () => { for (let job = 0; job < 9; job += 1) store.startLease(`busy-${job}`, "claude-main:all", 6, 3_600_000, null, at(34)); };
       startNine();
       const gate = (allowance: "pro_rata" | "fill", points = 5) => gateFor(store, [{ window: "5h", points }], "claude-main:all", 10, false, now, { owner: "next", pacing: "even", allowance, durationMinutes: 40 });
-      // 33 used + 54 booked + 5 would pass the 90 cap; six jobs used 6 of the 36 they booked, so the nine count as 18.
+      // 33 used + 54 booked + 5 would pass the 90 cap; six jobs used 6 of the 36 they booked, plus 1 for rounding, so the nine count as 21.
       expect(gate("pro_rata")).toMatchObject({ allowed: true, notices: [expect.stringContaining("HARVEST MAX")] });
       expect(gate("fill")).toMatchObject({ allowed: true, reason: expect.stringContaining("the larger of reserved") });
       // Real use still counts: a job that does not fit is refused.
       expect(gate("pro_rata", 60).allowed).toBe(false);
-      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 44 } });
+      expect(await fillFor(store, "claude-main:all", undefined, 10, now, { owner: "next", pacing: "even" })).toMatchObject({ lane_cost_percent: 1, lanes: { lanes: 41 } });
       // Days from the reset, a booking counts in full again.
       store.insert(weekly(9, at(34, 30).toISOString(), "2026-09-08T12:45:00Z"));
       startNine(); // storing a reading expires these old-dated leases
@@ -278,7 +278,10 @@ describe("leasedAtRealCost", () => {
   const light: Poll[] = [[0, 20], [15, 22], [31, 23]];
   const heavy: Poll[] = [[0, 20], [15, 50], [31, 80]];
   it.each<[string, number, Poll[], number?]>([
-    ["light jobs count at twice what they used", 9, light],
+    ["light jobs count at twice what they used, rounded up", 12, light],
+    ["jobs too light to move the meter still count one point each", 9, [[0, 20], [15, 20], [31, 20]]],
+    ["jobs cut off by a window reset count in full", 90, [[0, 40], [20, 50], [52, 0], [57, 0]]],
+    ["an old reading fetched again does not cover them", 90, [[0, 20], [31, 20, { observed_at: at(0).toISOString() }]]],
     ["heavy jobs count in full", 90, heavy],
     ["heavy jobs still do right after a window reset", 90, [...heavy, [52, 0], [57, 0]]],
     ["heavy jobs still do after a pause", 90, [...heavy, [45, 80], [57, 80]]],
