@@ -64,6 +64,15 @@ describe("buildAgentLine", () => {
     expect(buildAgentLine([spare], { ...defaultPolicy, reserve: { "antigravity-2:gemini": 100 } }, ["antigravity-2"], NOW).line).not.toMatch(/of the week/);
     expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 12 * 3_600_000).toISOString() }])).toMatch(/HARVEST MAX/);
     expect(line([{ ...spare, resets_at: new Date(NOW.getTime() + 25 * 3_600_000).toISOString() }])).not.toMatch(/HARVEST MAX/);
+    // Nothing to run on: held back by the freeze reserve, no limit, no usable number, or an unreadable 5h window.
+    expect(buildAgentLine([spare], { ...defaultPolicy, freeze_reserve_pct: 80 }, ["antigravity-2"], NOW).line).not.toMatch(/HARVEST MAX/);
+    for (const rows of [[{ ...spare, quantity: { used: 0, limit: null, remaining: null, unit: "percent" } }], [{ ...spare, quantity: { ...spare.quantity!, used: Number.NaN } }], [spare, { ...fiveHour(3), freshness: "failed", quantity: null }]] as Observation[][])
+      expect(line(rows)).not.toMatch(/HARVEST MAX/);
+    // Many at once never push out the accounts to stay off.
+    const crowd = ["a", "b", "c", "d"].map((name) => reading(`antigravity-${name}`, "gemini", 10_080, 3, { resets_at: soon }));
+    const crowded = buildAgentLine([...crowd, reading("claude-main", "all", 10_080, 95), reading("codex-main", "main", 10_080, 80)], defaultPolicy, ["claude-main", "codex-main"], NOW).line;
+    expect(crowded).toMatch(/^\[Headroom\] HARVEST MAX .* · HARVEST MAX .* · claude-main wk 95% used FREEZE.* · codex-main wk 80% used/);
+    expect(crowded.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(line([...busy, reading("antigravity-2", "gemini", 10_080, 11)], ["antigravity-2:gemini"])).toMatch(/^\[Headroom\] antigravity-2:gemini got a free reset, 89% of the week left · /);
   });
 

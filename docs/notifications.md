@@ -68,7 +68,7 @@ name appears in both. Supported names:
 
 | Name | Meaning |
 | --- | --- |
-| `reset_unscheduled` | An unexpected reset on any window, including a free reset where the vendor empties a window early but keeps its reset time. |
+| `reset_unscheduled` | An unexpected reset on any window, including a free reset where the vendor empties a window early but keeps its reset time. A free reset is sent once a second reading confirms it. |
 | `reset_scheduled_weekly` | A scheduled weekly reset. |
 | `reset_scheduled_short` | A scheduled 5h reset. |
 | `reset_seen` | All resets, subject to the short-window rule below. Turning it off disables all resets. |

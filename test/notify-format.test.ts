@@ -27,6 +27,14 @@ describe("phone notification text", () => {
     expect(wantsEvent(freeReset, config([], ["reset_unscheduled"]))).toBe(false);
     expect(wantsEvent(freeReset, config([], ["free_reset_used"]))).toBe(false);
     expect(wantsEvent(event("free_reset_used"), config([], []))).toBe(false);
+    // It follows unscheduled resets unless named itself; an unconfirmed drop never sends.
+    expect(wantsEvent(freeReset, config([], ["reset_seen"]))).toBe(false);
+    expect(wantsEvent(freeReset, config(["free_reset_used"], ["reset_unscheduled"]))).toBe(true);
+    expect(wantsEvent(freeReset, { ...config([], []), events: ["reset_seen"] })).toBe(true);
+    expect(wantsEvent({ ...freeReset, metadata: null }, config(["free_reset_used"], []))).toBe(false);
+    const bare = { ...freeReset, metadata: { unscheduled: true, window_minutes: 10_080, baseline_hours: 50 } };
+    expect(eventText(bare, [{ ...observation, quantity: { used: 88.4, limit: 100, remaining: 11.6, unit: "percent" } }, { ...observation, quantity: { used: 0.2, limit: 100, remaining: 99.8, unit: "percent" } }]))
+      .toMatch(/back to 0% \(was 88% when last read, 50h earlier\) at .*\nUse it before \w+ \d+ 14:00: /);
   });
 
   it("formats every stored event kind from fixed facts", () => {

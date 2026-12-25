@@ -2,6 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { deliverNotifications, parseNotifyConfig } from "../src/notify.js";
 import { HeadroomStore } from "../src/store.js";
 import type { Observation } from "../src/types.js";
 import { useTemporary } from "./helpers/common.js";
@@ -47,6 +48,10 @@ describe("early usage drops", () => {
       const resetsAt = "2026-09-08T12:00:00Z";
       const baseline = store.insert(weekly(before, "2026-09-03T12:00:00Z", resetsAt, overrides));
       const current = store.insert(weekly(after, "2026-09-03T12:06:00Z", resetsAt, overrides));
+      // One low reading alerts nobody yet; the next one confirms it.
+      const news = () => store.recentUnscheduledResets(["codex-main:main"], new Date("2026-09-03T13:00:00Z"));
+      expect(news()).toEqual([]);
+      store.insert(weekly(after, "2026-09-03T12:12:00Z", resetsAt, overrides));
       const events = store.events("2026-09-03T00:00:00Z");
       expect(events.filter((event) => event.kind === "free_reset_used")).toHaveLength(kind === "free_reset_used" ? 1 : 0);
       if (kind === null) expect(events).toEqual([]);
@@ -57,7 +62,45 @@ describe("early usage drops", () => {
           ...(kind === "free_reset_used" ? { unscheduled: true, window_minutes: 10_080, resets_at: resetsAt } : {}) },
       })]);
       // Real new capacity reaches gate, plan and fill; a 1% flicker near zero does not.
-      expect(store.recentUnscheduledResets(["codex-main:main"], new Date("2026-09-03T13:00:00Z"))).toHaveLength(before === 98 ? 1 : 0);
+      expect(news()).toHaveLength(before === 98 ? 1 : 0);
+      // Its window has ended, or another window is asked for: no news.
+      expect(store.recentUnscheduledResets(["codex-main:main"], new Date("2026-09-08T12:00:01Z"))).toEqual([]);
+      expect(store.recentUnscheduledResets(["codex-main:main"], new Date("2026-09-03T13:00:00Z"), 300)).toEqual([]);
+    } finally { store.close(); }
+  });
+
+  const soft = { window: { kind: "rolling", minutes: 10_080, enforcement: "soft" }, metadata: { unconfirmed: true } } as Partial<Observation>;
+  const statusline = { source: "native:claude-statusline" };
+  it.each<[string, number, [number, string, Partial<Observation>?][]]>([
+    ["a zero that lasted one poll", 0, [[96, "12:00"], [0, "12:05"], [96, "12:10"], [97, "12:15"]]],
+    ["a second source still holding the old number", 0, [[3, "11:55"], [95, "12:00", statusline], [3, "12:05"], [4, "12:10"]]],
+    ["a cleared exhausted report", 0, [[3, "11:55"], [100, "12:00", { metadata: { exhausted: true, exhausted_ignored: true } }], [3, "12:05"], [3, "12:10"]]],
+    ["a meter that gates nothing", 0, [[40, "12:00", soft], [0, "12:05", soft], [0, "12:10", soft]]],
+    ["readings that arrive out of order", 0, [[50, "12:05"], [0, "12:00"], [50, "12:10"]]],
+    ["a real one, read by its own source on both sides", 1, [[90, "11:55"], [95, "12:00", statusline], [0, "12:05"], [4, "12:10"]]],
+  ])("announces only a confirmed free reset: %s", async (_name, count, polls) => {
+    const store = await open();
+    try {
+      for (const [used, time, overrides] of polls) store.insert(weekly(used, `2026-09-03T${time}:00Z`, "2026-09-08T12:00:00Z", overrides));
+      expect(store.recentUnscheduledResets(["claude-main:all"], new Date("2026-09-03T13:00:00Z"))).toHaveLength(count);
+    } finally { store.close(); }
+  });
+
+  it("sends a second free reset in the same week as its own message", async () => {
+    const store = await open();
+    try {
+      const sent: string[] = [];
+      const fetcher = (async (request: Request) => { sent.push(await request.text()); return new Response("ok"); }) as unknown as typeof fetch;
+      const config = parseNotifyConfig('[notify]\nchannels = ["ntfy"]\n[notify.ntfy]\ntopic = "test-topic"\n')!;
+      store.initializeNotificationEvents();
+      for (const [day, before] of [["04", 70], ["06", 60]] as const) {
+        for (const [used, time] of [[before, "10:00"], [0, "10:05"], [1, "10:10"]] as const) {
+          store.insert(weekly(used, `2026-09-${day}T${time}:00Z`, "2026-09-08T12:00:00Z"));
+          await deliverNotifications(store, { config, fetcher, now: new Date(`2026-09-${day}T${time}:30Z`) });
+        }
+      }
+      expect(sent.filter((text) => text.includes("Free reset"))).toHaveLength(2);
+      expect(sent[0]).toMatch(/back to 0% \(was 70%\)/);
     } finally { store.close(); }
   });
 });

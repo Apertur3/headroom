@@ -343,7 +343,7 @@ export interface HeadroomEvent {
    * pick the work back up. On `timer_missed`: the owner and timer name whose
    * due wake-up fired while that owner's heartbeat was lapsed, and the
    * action text Headroom delivered (never executed). */
-  metadata?: { unscheduled?: boolean; window_minutes?: number | null; used_percent?: number; previous_used_percent?: number; from_plan?: string; to_plan?: string; downgrade?: boolean; restored?: boolean; credit_spent_on_free_plan?: boolean; resets_at?: string; burn_percent_per_hour?: number; empty_in_seconds?: number; model_id?: string; vendor?: string; model_name?: string | null; shares_pool?: boolean; owner?: string; interval_ms?: number; last_beat_at?: string; resume_sentence?: string | null; timer_name?: string; action?: string } | null;
+  metadata?: { unscheduled?: boolean; window_minutes?: number | null; used_percent?: number; previous_used_percent?: number; baseline_hours?: number; from_plan?: string; to_plan?: string; downgrade?: boolean; restored?: boolean; credit_spent_on_free_plan?: boolean; resets_at?: string; burn_percent_per_hour?: number; empty_in_seconds?: number; model_id?: string; vendor?: string; model_name?: string | null; shares_pool?: boolean; owner?: string; interval_ms?: number; last_beat_at?: string; resume_sentence?: string | null; timer_name?: string; action?: string } | null;
 }
 
 /** One orchestrator heartbeat lease: an owner's promise to beat at least

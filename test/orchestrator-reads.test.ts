@@ -201,6 +201,17 @@ describe("HARVEST MAX", () => {
       expect(gate(80)).toMatchObject({ allowed: false, reason: expect.stringContaining("10% reserve") });
       expect(gate(40, { reserves: { "claude-main:all": 100 } })).toMatchObject({ allowed: false, notices: [] });
       expect(await fillFor(store, "claude-main:all", 5, 10, now, { owner: "lead", pacing: "even" })).toMatchObject({ allowance_basis: "full", lanes: { lanes: 15 }, notices: [expect.stringContaining("HARVEST MAX")] });
+      // What a reserve or a lease already claims is not spare: under 25% left, the brake is back.
+      expect(gateFor(store, [{ window: "5h", points: 10 }], "claude-main:all", 75, false, now, { owner: "lead", pacing: "even" }).notices).toEqual([]);
+      expect(planFor(store, "claude-main:all", 100, now).notices).toEqual([]);
+      const lease = store.startLease("other", "claude-main:all", 65, 3_600_000, "big job", now);
+      expect(gate(5).notices).toEqual([]);
+      expect(await fillFor(store, "claude-main:all", 5, 10, now, { owner: "lead", pacing: "even" })).toMatchObject({ allowance_basis: "pro_rata", notices: [] });
+      store.endLease(lease.id, "other");
+      // An unreadable 5h window: nothing can run, so nothing is promised.
+      store.insert({ ...fiveHour(17, "2026-09-03T12:00:30Z", "2026-09-03T15:00:00Z"), quantity: null, freshness: "failed", reason: "HTTP 500" });
+      expect(gate(5)).toMatchObject({ allowed: false, unknown: true, notices: [] });
+      store.insert(fiveHour(17, "2026-09-03T12:00:40Z", "2026-09-03T15:00:00Z"));
       // The same usage with days to go keeps the brake on.
       store.insert(weekly(5, "2026-09-03T12:01:00Z", "2026-09-08T13:30:00Z"));
       expect(gate(40)).toMatchObject({ allowed: false, reason: expect.stringContaining("pro-rata"), notices: [] });

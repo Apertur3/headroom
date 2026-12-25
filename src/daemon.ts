@@ -1204,7 +1204,7 @@ export class HeadroomDaemon {
     try {
       const now = new Date();
       const principals = this.accounts.filter((account) => isAccountEnabled(account) && !isLocalAccount(account)).map((account) => account.name);
-      const line = buildAgentLine(this.servedStatus(policy, now), policy, principals, now, experimentMarks(this.storeWhileDraining), (meters) => this.store.recentUnscheduledResets(meters, now).map((item) => item.meter_id));
+      const line = buildAgentLine(this.servedStatus(policy, now), policy, principals, now, experimentMarks(this.storeWhileDraining), (meters) => this.store.recentUnscheduledResets(meters, now, 10_080).map((item) => item.meter_id));
       this.trackNotify(writeAgentLine(this.home, line)
         .catch((error: unknown) => appendDaemonLog(`agent line write failed: ${safeError(error)}`, this.home)));
     } catch (error) {
