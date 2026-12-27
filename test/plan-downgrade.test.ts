@@ -8,7 +8,8 @@ import { deliverNotifications, type NotifyConfig, type NotifyOptions } from "../
 import { handleMcp } from "../src/mcp.js";
 import { renderStatus } from "../src/status-view.js";
 import { formatClockTime } from "../src/resets.js";
-import { HeadroomStore, type PlanDowngrade } from "../src/store.js";
+import { HeadroomStore } from "../src/store.js";
+import { type PlanDowngrade } from "../src/store-limits.js";
 import type { Observation } from "../src/types.js";
 
 const temporary: string[] = [];

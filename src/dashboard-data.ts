@@ -4,7 +4,7 @@ import { readAccounts } from "./registry.js";
 import { safeError } from "./security.js";
 import { HeadroomStore } from "./store.js";
 import { safeHeadroomDirectory } from "./store-files.js";
-import type { PlanDowngrade } from "./store.js";
+import type { PlanDowngrade } from "./store-limits.js";
 import { isAccountEnabled, isLocalAccount, type Account, type HeadroomEvent, type Lease, type Observation } from "./types.js";
 import { defaultPolicy, type Policy } from "./policy.js";
 import { headroomVersion } from "./version.js";

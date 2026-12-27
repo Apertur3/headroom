@@ -19,7 +19,8 @@ import { isAcceptedLaneReading } from "./policy.js";
 import { formatResetsIn } from "./resets.js";
 import { inboxRoot, sendInboxMessage, SESSION_ID_PATTERN } from "./inbox.js";
 import { isAccountEnabled, isLocalAccount, type Account } from "./types.js";
-import type { HeadroomStore, LaneRecord } from "./store.js";
+import type { HeadroomStore } from "./store.js";
+import type { LaneRecord } from "./store-readings.js";
 
 export const CANARY_INBOX_SESSION = "headroom-canary";
 /** Minimum spacing between two alerts for one lane, across recoveries too. */
