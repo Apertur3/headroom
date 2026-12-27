@@ -25,7 +25,7 @@ import { blockedLaneReason, blockedLaneSummary, isVisibilityOnly, paceDecision, 
 import { isUnstartedWindow } from "./pace-core.js";
 import { decodeResetSeen, formatClockTime, formatOverdueReset, formatResetsIn, formatResetsInCoarse, servedResetsIn } from "./resets.js";
 import { clean } from "./security.js";
-import type { PlanDowngrade } from "./store.js";
+import type { PlanDowngrade } from "./store-limits.js";
 import type { Lease, Observation, PaceState } from "./types.js";
 
 // ---------------------------------------------------------------------------
