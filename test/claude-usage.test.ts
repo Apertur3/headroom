@@ -24,8 +24,9 @@ describe("claude /usage runner", () => {
       expect(rows).toContainEqual(expect.objectContaining({ meter_id: "claude-work:all", window: expect.objectContaining({ minutes: 300 }), quantity: expect.objectContaining({ used: 7 }) }));
       expect(rows).toContainEqual(expect.objectContaining({ meter_id: "claude-work:all", window: expect.objectContaining({ minutes: 10_080 }), quantity: expect.objectContaining({ used: 61 }) }));
       expect(rows).toContainEqual(expect.objectContaining({ meter_id: "claude-work:fable", freshness: "fresh", quantity: expect.objectContaining({ used: 0 }) }));
-      const [binary, args, options] = run.mock.calls[0] as unknown as [string, string[], { env: Record<string, string>; cwd: string }];
+      const [binary, args, options] = run.mock.calls[0] as unknown as [string, string[], { env: Record<string, string>; cwd: string; timeout: number }];
       expect(binary).toBe("claude");
+      expect(options.timeout).toBe(60_000); // a busy machine needs more than 30 s; a cut-off run leaves the account stale
       expect(args).toEqual(["-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]);
       expect(options.env.ANTHROPIC_API_KEY).toBeUndefined();
       expect(options.env.CLAUDE_CONFIG_DIR).toMatch(/\.claude-work$/);
