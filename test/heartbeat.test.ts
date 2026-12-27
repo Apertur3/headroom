@@ -15,7 +15,8 @@ import { fireDueTimers, parseTimerAt } from "../src/heartbeat.js";
 import { readInbox, sendInboxMessage, sendInboxMessageAt } from "../src/inbox.js";
 import { handleMcp } from "../src/mcp.js";
 import { deliverNotifications, parseNotifyConfig, type CommandRunner, type NotifyConfig, type NotifyOptions } from "../src/notify.js";
-import { HeadroomStore, MAX_TIMER_DELIVERY_ATTEMPTS, TIMER_CLAIM_STALE_MS } from "../src/store.js";
+import { HeadroomStore } from "../src/store.js";
+import { MAX_TIMER_DELIVERY_ATTEMPTS, TIMER_CLAIM_STALE_MS } from "../src/store-timers.js";
 import { authedHandleLine } from "./helpers/daemon-rpc.js";
 import { useTemporary, withHeadroomHome } from "./helpers/common.js";
 

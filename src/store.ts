@@ -1,106 +1,31 @@
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
+import { chmod, copyFile, open, unlink } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { randomInt, randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { assertSafeAncestry, headroomHome, migrateLegacyHome } from "./paths.js";
-import { encodeResetSeen } from "./resets.js";
-import type { EventKind, Heartbeat, KnownModel, LastKnownReading, Lease, NotifyDelivery, Observation, SpendRow, StoredObservation, Timer, HeadroomEvent } from "./types.js";
-import { confirmFreeReset } from "./free-reset.js";
-import { IDLE_WINDOW_REASON, idleContradictionReason, isInferredFailureReason, normalizeObservations } from "./engine/observation.js";
-import { appendDaemonLog } from "./logs.js";
-import { defaultPolicy, isAcceptedLaneReading, paceDecision } from "./policy.js";
-import type { BurnInfo } from "./pace.js";
-import { leastSquaresBurnPerHour, emptyInSeconds } from "./pace.js";
+import { resolve } from "node:path";
 import type { LearnedCost } from "./cost.js";
-import { CURRENT_SCHEMA_VERSION, HEARTBEATS_SCHEMA_VERSION, NewerSchemaError, runMigrations, schemaVersion, TIMER_DELIVERY_SCHEMA_VERSION, WINDOW_CLASS, WINDOW_DURATION } from "./migrations.js";
-import { isReservedSessionId, redact, serializeInboxEnvelope, SAFE_READ_MAX_BYTES, SESSION_ID_PATTERN, TIMER_DELIVERY_FROM, TIMER_DELIVERY_KIND } from "./security.js";
-import { creditSource, creditsLapsed, isCreditsObservation, usableCredits, type BankedCreditSource } from "./credits.js";
-import { LeaseStore, SPEND_LEDGER_RETENTION_DAYS, type SpendLedgerRow } from "./store-leases.js";
-
-export { SPEND_LEDGER_RETENTION_DAYS };
-
-/** Applies redact() to every string leaf of a value, so a metadata object
- * carrying a leaked secret in one of its string fields is scrubbed the same
- * way a plain error string would be. */
-
-/** Complete catalog reads required before an absent model is retired. */
-export const MODEL_RETIREMENT_READS = 3;
+import { type BankedCreditSource, creditsLapsed, creditSource, isCreditsObservation, usableCredits } from "./credits.js";
+import { IDLE_WINDOW_REASON, idleContradictionReason, isInferredFailureReason, normalizeObservations } from "./engine/observation.js";
+import { confirmFreeReset } from "./free-reset.js";
+import { appendDaemonLog } from "./logs.js";
+import { CURRENT_SCHEMA_VERSION, NewerSchemaError, runMigrations, schemaVersion, WINDOW_CLASS, WINDOW_DURATION } from "./migrations.js";
+import { type BurnInfo, emptyInSeconds, leastSquaresBurnPerHour } from "./pace.js";
+import { defaultPolicy, isAcceptedLaneReading, paceDecision } from "./policy.js";
+import { encodeResetSeen } from "./resets.js";
+import { redact } from "./security.js";
+import { legacyDatabasePath, safeDatabasePath } from "./store-files.js";
+import { LeaseStore, type SpendLedgerRow } from "./store-leases.js";
+import { ModelStore } from "./store-models.js";
+import { NotifyStore, type SourceHealthOutage } from "./store-notify.js";
+import { canonicalMeterId, canonicalWindow, canonicalWindowJson, eventFromRow, json, observationFromRow, parseJson, redactDeep, type Row, windowSqlMatch } from "./store-rows.js";
+import { type ClaimedTimer, type DueTimer, MAX_TIMER_DELIVERY_ATTEMPTS, TIMER_CLAIM_STALE_MS, TimerStore } from "./store-timers.js";
+import type { EventKind, HeadroomEvent, Heartbeat, KnownModel, LastKnownReading, Lease, NotifyDelivery, Observation, SpendRow, StoredObservation, Timer } from "./types.js";
 
 /** How long an unscheduled reset (issue #20) stays called out: the status
  * row's "(unscheduled)" note, the grouped view's own line, and gate/plan/
  * fill's `notices` all share this one window, so a human and an
  * orchestrator agree on how long "recent" means. */
 export const UNSCHEDULED_RESET_HOURS = 24;
-
-/** How many delivery attempts a timer gets (src/heartbeat.ts's fireDueTimers,
- * via store.ts's claimTimer/releaseTimerClaim) before it is marked permanently
- * failed instead of retried on every future maintenance pass forever. Only a
- * completed, failed attempt counts -- one that timed out with delivery still
- * unknown does not (see releaseTimerClaim's own doc comment). An
- * undeliverable timer is almost always a static defect (an owner whose
- * inbox directory can never be created, a filesystem permission problem) --
- * a handful of tries make sure a merely transient failure still gets
- * delivered, without turning a permanent one into an unbounded retry loop. */
-export const MAX_TIMER_DELIVERY_ATTEMPTS = 5;
-
-/** How long a timer's delivery claim (`claimTimer`'s `claimed_at`) is
- * honored before `dueTimers()`/`claimTimer()` treat it as abandoned and
- * offer the row up for another attempt. Covers a delivery that hangs
- * without crashing the process outright (a stuck filesystem call); a crash
- * or restart is instead recovered immediately and unconditionally by
- * `reclaimStaleTimerClaims()` on daemon start, which does not wait out this
- * window at all. Generous relative to a local filesystem write (which
- * normally resolves in well under a second) while still being short enough
- * that a genuine hang self-heals within one polling cycle. */
-export const TIMER_CLAIM_STALE_MS = 2 * 60_000;
-
-/** Bounds for `setTimer`'s random per-registration `delivery_id`: always
- * exactly 15 decimal digits (the max `inbox.ts`'s own filename pattern
- * allows -- the range width is `node:crypto`'s own `randomInt` ceiling,
- * 2^48 - 1, so it cannot span the full 15-digit space, but every value
- * drawn still falls between 1.0e14 and 3.8e14 and is always 15 digits long),
- * so two things stay true regardless of the actual value drawn -- it can
- * never numerically collide with a millisecond-based ordinary hand-off
- * filename by construction narrowing (deliberately not relied on alone;
- * `sendInboxMessageAt` still verifies identity by content, see its own doc
- * comment), and its string length is fixed, which is what makes
- * `setTimer`'s pre-write size check byte-exact against the real envelope
- * `src/heartbeat.ts`'s fireDueTimers will eventually serialize. */
-const TIMER_DELIVERY_ID_MIN = 100_000_000_000_000;
-const TIMER_DELIVERY_ID_MAX = TIMER_DELIVERY_ID_MIN + 281_474_976_710_655; // node:crypto randomInt's own max range width (2^48 - 1)
-
-function generateTimerDeliveryId(): number {
-  return randomInt(TIMER_DELIVERY_ID_MIN, TIMER_DELIVERY_ID_MAX);
-}
-
-/** What `claimTimer()` hands back: a `Timer` plus the one-time token proving
- * this exact claim (required by `confirmTimerDelivered`/`releaseTimerClaim`)
- * and the row's own `delivery_id` (required by `sendInboxMessageAt` to
- * deliver it). Deliberately not part of the public `Timer` shape (never
- * returned by `timers()`/`dueTimers()`'s own JSON-facing reads) -- these are
- * internal delivery-in-progress/identity details, not something a `timer
- * list` consumer needs. */
-export interface ClaimedTimer extends Timer { claim_token: string; delivery_id: number }
-
-/** `dueTimers()`'s own return shape: a plain `Timer` plus the row's
- * `delivery_id` at scan time. `null` only for a row set before
- * ADD_TIMER_DELIVERY_ID migrated in and never since claimed (no backfill).
- * `fireDueTimers` hands this straight back to `claimTimer` as
- * `expectedDeliveryId` -- see that method's own doc comment for why a
- * timer-firing pass needs its snapshot's identity re-checked at claim time,
- * not just re-checked for still being due. */
-export interface DueTimer extends Timer { delivery_id: number | null }
-
-/** Reads a row's `delivery_id` (present once ADD_TIMER_DELIVERY_ID has run
- * and the row has ever been touched by `setTimer`/`claimTimer`) as
- * `number | null`, never `undefined` -- a single, shared place for the
- * "not a number yet" normalization `dueTimers()` and `claimTimer()` both
- * need. */
-function deliveryIdOf(row: Row): number | null {
-  const value = (row as Row).delivery_id;
-  return typeof value === "number" ? value : null;
-}
 
 /** A drop of at least one percentage point to zero, below half the previous
  * usage, or by at least 20 points: a reset or raised limit rather than noise.
@@ -110,27 +35,17 @@ function isUsageReset(oldUsed: number, newUsed: number): boolean {
   return oldUsed > 0 && oldUsed - newUsed >= 1 && (newUsed === 0 || newUsed < oldUsed * 0.5 || oldUsed - newUsed >= 20);
 }
 
-function redactDeep(value: unknown): unknown {
-  if (typeof value === "string") return redact(value);
-  if (Array.isArray(value)) return value.map(redactDeep);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, redactDeep(item)]));
-  return value;
-}
-
 interface Database {
   exec(sql: string): void;
   prepare(sql: string): { run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }; get(...params: unknown[]): Record<string, unknown> | undefined; all(...params: unknown[]): Record<string, unknown>[] };
   close(): void;
 }
+
 type DatabaseConstructor = new (path: string, options?: { readOnly?: boolean }) => Database;
+
 // Node 26 ships SQLite. createRequire keeps Vitest/Vite from trying to resolve
 // this built-in as a browser module while preserving a dependency-free runtime.
 const DatabaseSync = (createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: DatabaseConstructor }).DatabaseSync;
-
-type Row = Record<string, unknown>;
-
-const NOTIFY_DISCOVERY_READY = "notify_discovery_ready";
-const UNDISCOVERED_EVENT = "COALESCE(json_extract(metadata_json, '$._notify_seen'), 0) = 0";
 
 /** A vendor window change is not trusted until the next poll agrees. The
  * marker deliberately lives in daemon_state rather than memory: a daemon
@@ -154,59 +69,6 @@ type VendorWindowTransition =
   | { kind: "accepted"; suspect: VendorWindowSuspect }
   | { kind: "flip"; suspect: VendorWindowSuspect };
 
-function string(value: unknown): string | null { return typeof value === "string" ? value : null; }
-
-export async function safeHeadroomDirectory(home = headroomHome()): Promise<string> {
-  if (home === headroomHome()) await migrateLegacyHome();
-  const requested = resolve(home);
-  await assertSafeAncestry(dirname(requested));
-  await mkdir(requested, { recursive: true, mode: 0o700 });
-  const stat = await lstat(requested);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Refusing unsafe ~/.headroom directory");
-  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error("Refusing ~/.headroom owned by another user");
-  if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) throw new Error("Refusing ~/.headroom with group or world permissions; run: chmod 700 ~/.headroom");
-  // lstat above proves the Headroom-owned leaf is not a link. realpath still
-  // canonicalizes system aliases such as /var → /private/var on macOS.
-  return realpath(requested);
-}
-
-async function safeDatabasePath(home?: string): Promise<string> {
-  const directory = await safeHeadroomDirectory(home);
-  const path = join(directory, "headroom.db");
-  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
-    try {
-      const stat = await lstat(candidate);
-      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Refusing unsafe Headroom database file");
-      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error("Refusing Headroom database owned by another user");
-      if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) throw new Error("Refusing Headroom database with group or world permissions");
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-  return path;
-}
-
-/** Return an owned legacy database only; never follow a file planted beside the
- * current store. The caller removes it only after a successful merge. */
-async function legacyDatabasePath(directory: string): Promise<string | undefined> {
-  const path = join(directory, ["ta", "lly.db"].join(""));
-  try {
-    for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
-      try {
-        const stat = await lstat(candidate);
-        if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Refusing unsafe legacy database file");
-        if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error("Refusing legacy database owned by another user");
-        if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) throw new Error("Refusing legacy database with group or world permissions");
-      } catch (error: unknown) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    }
-    await lstat(path);
-    return path;
-  } catch (error: unknown) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
-}
-
-function json(value: unknown): string | null { return value === undefined ? null : JSON.stringify(value); }
-function parseJson<T>(value: unknown, fallback: T): T { try { return typeof value === "string" ? JSON.parse(value) as T : fallback; } catch { return fallback; } }
-
 /** One meter lane as the stale-lane canary sees it. `meter_ids` lists every
  * stored spelling that folds into the canonical `meter_id`. */
 export interface LaneRecord {
@@ -217,90 +79,6 @@ export interface LaneRecord {
   last_accepted_at: string | null;
   first_attempt_at: string;
   meter_ids: string[];
-}
-
-/** Folds the legacy `<principal>:<principal>:<meter>` id an earlier engine
- * emitted into the canonical `<principal>:<meter>`. */
-export function canonicalMeterId(principal: string, meterId: string): string {
-  const doubled = `${principal}:${principal}:`;
-  return meterId.startsWith(doubled) ? meterId.slice(principal.length + 1) : meterId;
-}
-
-export function canonicalWindow(window: Observation["window"] | undefined | null): Observation["window"] | null {
-  if (!window) return null;
-  return {
-    kind: window.kind,
-    minutes: window.minutes ?? null,
-    enforcement: window.enforcement,
-  };
-}
-
-export function canonicalWindowJson(window: Observation["window"] | undefined | null): string | null {
-  const canonical = canonicalWindow(window);
-  return canonical ? JSON.stringify(canonical) : null;
-}
-
-export function sameSemanticWindow(
-  a: Observation["window"] | undefined | null,
-  b: Observation["window"] | undefined | null
-): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  return a.kind === b.kind && (a.minutes ?? null) === (b.minutes ?? null) && a.enforcement === b.enforcement;
-}
-
-/** The durable facts notification hysteresis needs for one source outage.
- * `last_seen_at` advances only when the collector persisted another failed
- * observation for this exact store event. */
-export interface SourceHealthOutage {
-  event_id: string;
-  meter_id: string;
-  window: Observation["window"];
-  created_at: string;
-  last_seen_at: string;
-}
-
-export function windowSqlMatch(
-  window: Observation["window"] | undefined | null,
-  column = "window_json"
-): { sql: string; params: unknown[] } {
-  if (!window) {
-    return {
-      sql: `(${column} IS NULL OR ${column} = 'null')`,
-      params: [],
-    };
-  }
-  return {
-    sql: `(${column} IS NOT NULL AND ${column} <> 'null' AND json_extract(${column}, '$.kind') = ? AND CAST(json_extract(${column}, '$.minutes') AS INTEGER) IS ? AND json_extract(${column}, '$.enforcement') = ?)`,
-    params: [window.kind, window.minutes ?? null, window.enforcement],
-  };
-}
-
-function observationFromRow(row: Row): StoredObservation {
-  const quantity = row.quantity_json ? parseJson<Observation["quantity"]>(row.quantity_json, null) : null;
-  const rawWindow = row.window_json ? parseJson<Observation["window"]>(row.window_json, null) : null;
-  const window = canonicalWindow(rawWindow);
-  return {
-    id: Number(row.id), principal_id: String(row.principal_id), meter_id: String(row.meter_id), window, quantity,
-    resets_at: string(row.resets_at), observed_at: String(row.observed_at), fetched_at: String(row.fetched_at),
-    source: String(row.source), truth: row.truth as Observation["truth"], freshness: row.freshness as Observation["freshness"],
-    confidence: Number(row.confidence), adapter_version: String(row.adapter_version), upstream_schema_version: String(row.upstream_schema_version),
-    reason: string(row.reason), metadata: parseJson<Observation["metadata"]>(row.metadata_json, undefined),
-  };
-}
-
-function eventFromRow(row: Row): HeadroomEvent {
-  const metadata = row.metadata_json ? parseJson<(HeadroomEvent["metadata"] & { _notify_seen?: number }) | undefined>(row.metadata_json, undefined) : undefined;
-  if (metadata) delete metadata._notify_seen;
-  return { id: String(row.id), kind: row.kind as EventKind, origin: row.origin as HeadroomEvent["origin"], confidence: Number(row.confidence), evidence_observation_ids: parseJson<number[]>(row.evidence_observation_ids, []), created_at: String(row.created_at), corrected_by: string(row.corrected_by), meter_id: string(row.meter_id), principal_id: string(row.principal_id), reason: string(row.reason), last_seen_at: string(row.last_seen_at), metadata: metadata && Object.keys(metadata).length ? metadata : undefined };
-}
-
-function knownModelFromRow(row: Row): KnownModel {
-  return { principal_id: String(row.principal_id), vendor: String(row.vendor), model_id: String(row.model_id), model_name: string(row.model_name), first_seen_at: String(row.first_seen_at), last_seen_at: String(row.last_seen_at), retired_at: string(row.retired_at) };
-}
-
-function notifyFromRow(row: Row): NotifyDelivery {
-  return { id: Number(row.id), event_id: String(row.event_id), channel: String(row.channel), status: row.status as NotifyDelivery["status"], attempts: Number(row.attempts), text: String(row.text), detail: string(row.detail), created_at: String(row.created_at), updated_at: String(row.updated_at) };
 }
 
 export interface PlanDowngrade {
@@ -322,16 +100,28 @@ export interface CreditBalance {
   lapsed: boolean;
 }
 
-function heartbeatFromRow(row: Row): Heartbeat {
-  return { owner: String(row.owner), interval_ms: Number(row.interval_ms), resume_sentence: string(row.resume_sentence), started_at: String(row.started_at), last_beat_at: String(row.last_beat_at), lapsed_since: string(row.lapsed_since), updated_at: String(row.updated_at) };
-}
-
-function timerFromRow(row: Row): Timer {
-  return { owner: String(row.owner), name: String(row.name), at: String(row.at), action: String(row.action), if_missed: row.if_missed === "drop" ? "drop" : "notify", created_at: String(row.created_at), fired_at: string(row.fired_at), cleared_at: string(row.cleared_at), attempts: typeof row.attempts === "number" ? row.attempts : 0, failed_at: string(row.failed_at) };
-}
-
 export class HeadroomStore {
   private constructor(private readonly db: Database, private readonly dbPath: string, private readonly readOnly = false) {}
+
+  private readonly timerStore = new TimerStore({
+    prepared: (sql) => this.prepared(sql),
+    schemaVersion: () => this.schemaVersion(),
+  });
+
+  private readonly notifyStore = new NotifyStore({
+    daemonState: (key) => this.daemonState(key),
+    exec: (sql) => this.db.exec(sql),
+    prepared: (sql) => this.prepared(sql),
+    setDaemonState: (key, value) => this.setDaemonState(key, value),
+  });
+
+  private readonly modelStore = new ModelStore({
+    daemonState: (key) => this.daemonState(key),
+    exec: (sql) => this.db.exec(sql),
+    latestPerWindow: (meterId) => this.latestPerWindow(meterId),
+    prepared: (sql) => this.prepared(sql),
+    setDaemonState: (key, value) => this.setDaemonState(key, value),
+  });
 
   private readonly leaseStore = new LeaseStore({
     exec: (sql) => this.db.exec(sql),
@@ -1784,161 +1574,10 @@ export class HeadroomStore {
     const row = this.prepared("SELECT * FROM events WHERE id = ?").get(eventId);
     return row ? eventFromRow(row) : undefined;
   }
-
-  /** The catalog never reports a model-to-meter mapping, so this remains a
-   * deliberately conservative hint: only a current, fresh, official meter
-   * can establish a dedicated bucket. A current generic meter supports the
-   * usual shared-pool explanation; no current evidence remains unknown. */
-  private modelMeterScope(principalId: string, modelId: string): "dedicated" | "shared" | "unknown" {
-    const generic = new Set(["main", "spark", "credits", "capacity", "all", "gemini", "claude-gpt", "state"]);
-    const buckets = this.latestPerWindow()
-      .filter((observation) => observation.principal_id === principalId && observation.freshness === "fresh" && observation.truth === "official" && !observation.metadata?.vendor_window_held && !observation.metadata?.vendor_inconsistent)
-      .map((observation) => observation.meter_id.split(":").slice(1).join(":").toLowerCase());
-    const slug = modelId.toLowerCase();
-    if (buckets.some((bucket) => bucket.length > 2 && !generic.has(bucket) && (slug.includes(bucket) || bucket.includes(slug)))) return "dedicated";
-    if (buckets.some((bucket) => generic.has(bucket))) return "shared";
-    return "unknown";
-  }
-
-  /** Writes one `model_available`/`model_retired` event directly (not
-   * through `addEvent`, which requires a `StoredObservation` for its
-   * `meter_id`/`fetched_at` -- a model-catalog fact has neither). The
-   * deterministic id (`kind:principal:modelId`) makes this idempotent under
-   * `INSERT OR IGNORE`, the same guarantee `addEvent` gives its own
-   * observation-keyed ids. */
-  private addModelEvent(kind: "model_available" | "model_retired", vendor: string, principalId: string, modelId: string, modelName: string | null, at: string): void {
-    const metadata: NonNullable<HeadroomEvent["metadata"]> = { model_id: modelId, model_name: modelName, vendor };
-    if (kind === "model_available") {
-      const scope = this.modelMeterScope(principalId, modelId);
-      if (scope === "dedicated") metadata.shares_pool = false;
-      else if (scope === "shared") metadata.shares_pool = true;
-    }
-    this.prepared("INSERT OR IGNORE INTO events (id,kind,origin,confidence,evidence_observation_ids,created_at,corrected_by,meter_id,principal_id,reason,last_seen_at,metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(`${kind}:${principalId}:${modelId}`, kind, "vendor_reported", 1, "[]", at, null, null, principalId, modelId, null, JSON.stringify(metadata));
-  }
-
-  /**
-   * Folds one vendor model-catalog read into `known_models` and emits
-   * `model_available`/`model_retired` events for what changed. The first
-   * ever call for a principal (tracked by a durable marker, not row count)
-   * seeds every id silently -- no events -- so turning this feature on never
-   * produces a burst of "new model" notifications for models the operator
-   * has already been using for months. Every later call diffs against that
-   * seed: an id with no row yet is genuinely new (`first_seen_at` = now, one
-   * `model_available` event); an id previously marked `retired_at` reappears
-   * without a fresh event (the vendor listing it again is not, by itself, as
-   * newsworthy as the very first sighting, and it keeps its original
-   * `first_seen_at`); an id absent from three consecutive complete reads is
-   * marked `retired_at` = now with one `model_retired` event (excluded from every default notify
-   * preset -- see notify.ts's `PRESET_EVENTS`).
-   */
-  recordModelCatalog(principalId: string, vendor: string, models: readonly { id: string; name?: string | null }[], now = new Date(), options: { retireMissing?: boolean; fetchedAt?: string } = {}): { seeded: boolean; added: string[]; retired: string[] } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const readKey = `model_catalog_read:${vendor}:${principalId}`;
-      const previous = this.daemonState(readKey);
-      if (options.fetchedAt && previous && Date.parse(previous) >= Date.parse(options.fetchedAt)) {
-        this.db.exec("COMMIT");
-        return { seeded: false, added: [], retired: [] };
-      }
-      const result = this.foldModelCatalog(principalId, vendor, models, now, options.retireMissing !== false);
-      if (options.fetchedAt) this.setDaemonState(readKey, options.fetchedAt);
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      try { this.db.exec("ROLLBACK"); } catch { /* Preserve the original failure. */ }
-      throw error;
-    }
-  }
-
-  /** Shared fold within the caller's write transaction. */
-  private foldModelCatalog(principalId: string, vendor: string, models: readonly { id: string; name?: string | null }[], now: Date, retireMissing = true): { seeded: boolean; added: string[]; retired: string[] } {
-    const at = now.toISOString();
-    const initializedKey = `model_catalog_initialized:${principalId}`;
-    const existingRows = this.prepared("SELECT * FROM known_models WHERE principal_id = ?").all(principalId).map(knownModelFromRow);
-    const seeded = this.daemonState(initializedKey) === undefined;
-    const existingById = new Map(existingRows.map((row) => [row.model_id, row]));
-    const seenIds = new Set<string>();
-    const unique = models.filter((model) => {
-      if (seenIds.has(model.id)) return false;
-      seenIds.add(model.id);
-      return true;
-    });
-    const added: string[] = [];
-    for (const model of unique) {
-      const existing = existingById.get(model.id);
-      if (!existing) {
-        this.prepared("INSERT INTO known_models (principal_id, vendor, model_id, model_name, first_seen_at, last_seen_at, retired_at) VALUES (?,?,?,?,?,?,NULL)")
-          .run(principalId, vendor, model.id, model.name ?? null, at, at);
-        if (!seeded) {
-          added.push(model.id);
-          this.addModelEvent("model_available", vendor, principalId, model.id, model.name ?? null, at);
-        }
-        continue;
-      }
-      if (retireMissing) this.setDaemonState(`model_missing:${principalId}:${model.id}`, "0");
-      this.prepared("UPDATE known_models SET last_seen_at = ?, retired_at = CASE WHEN ? THEN NULL ELSE retired_at END, model_name = COALESCE(?, model_name), vendor = ? WHERE principal_id = ? AND model_id = ?")
-        .run(at, Number(retireMissing), model.name ?? null, vendor, principalId, model.id);
-    }
-    const retired: string[] = [];
-    if (!seeded) for (const row of existingRows) {
-      if (seenIds.has(row.model_id) || row.retired_at) continue;
-      if (!retireMissing) continue;
-      const key = `model_missing:${principalId}:${row.model_id}`;
-      const misses = Number(this.daemonState(key) ?? 0) + 1;
-      this.setDaemonState(key, String(misses));
-      if (misses < MODEL_RETIREMENT_READS) continue;
-      this.prepared("UPDATE known_models SET retired_at = ? WHERE principal_id = ? AND model_id = ?").run(at, principalId, row.model_id);
-      retired.push(row.model_id);
-      this.addModelEvent("model_retired", vendor, principalId, row.model_id, row.model_name, at);
-    }
-    // This must share the transaction with rows and events. In particular,
-    // an authoritative initial empty catalog is still an initialized check.
-    this.setDaemonState(initializedKey, at);
-    return { seeded, added, retired };
-  }
-
-  /** Every model id Headroom has ever seen in a vendor's own catalog, newest
-   * first_seen last. A retired id is kept (never deleted), so `headroom
-   * models` can still show when a model disappeared. */
-  knownModels(principalId?: string): KnownModel[] {
-    const rows = principalId
-      ? this.prepared("SELECT * FROM known_models WHERE principal_id = ? ORDER BY first_seen_at ASC, model_id ASC").all(principalId)
-      : this.prepared("SELECT * FROM known_models ORDER BY principal_id ASC, first_seen_at ASC, model_id ASC").all();
-    return rows.map(knownModelFromRow);
-  }
-
-  /** Bootstrap before the daemon's first poll, without credentials or network.
-   * Existing events are history; new events from that first poll are eligible.
-   * Repeated initialization must not consume undiscovered events. */
-  initializeNotificationEvents(): void {
-    if (this.daemonState(NOTIFY_DISCOVERY_READY) !== undefined) return;
-    this.enqueueNotificationEvents(() => 0, true);
-  }
-
-  /** Discover inserted facts independently of vendor clocks. A private marker
-   * survives deletion and VACUUM (events has no INTEGER PRIMARY KEY, so rowid
-   * is not durable). Marking and ledger enqueue share one transaction. This
-   * scans event metadata, like the prior timestamp-in-metadata query did.
-   * The callback is synchronous; transport runs only after commit. Undefined
-   * means first use, when historical backlog is intentionally skipped. */
-  enqueueNotificationEvents(enqueue: (events: HeadroomEvent[] | undefined) => number, initializeOnly = false): number {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const initialized = this.daemonState(NOTIFY_DISCOVERY_READY) !== undefined;
-      if (initializeOnly && initialized) { this.db.exec("COMMIT"); return 0; }
-      const events = initialized ? this.prepared(`SELECT * FROM events WHERE ${UNDISCOVERED_EVENT} ORDER BY rowid`).all().map(eventFromRow) : undefined;
-      const queued = enqueue(events);
-      if (!Number.isFinite(queued)) throw new Error("notification enqueue callback must return a synchronous count");
-      this.prepared(`UPDATE events SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$._notify_seen', 1) WHERE ${UNDISCOVERED_EVENT}`).run();
-      this.setDaemonState(NOTIFY_DISCOVERY_READY, "true");
-      this.db.exec("COMMIT");
-      return queued;
-    } catch (error) {
-      try { this.db.exec("ROLLBACK"); } catch { /* Preserve the original failure. */ }
-      throw error;
-    }
-  }
+  recordModelCatalog(principalId: string, vendor: string, models: readonly { id: string; name?: string | null }[], now = new Date(), options: { retireMissing?: boolean; fetchedAt?: string } = {}): { seeded: boolean; added: string[]; retired: string[] } { return this.modelStore.recordModelCatalog(principalId, vendor, models, now, options); }
+  knownModels(principalId?: string): KnownModel[] { return this.modelStore.knownModels(principalId); }
+  initializeNotificationEvents(): void { return this.notifyStore.initializeNotificationEvents(); }
+  enqueueNotificationEvents(enqueue: (events: HeadroomEvent[] | undefined) => number, initializeOnly = false): number { return this.notifyStore.enqueueNotificationEvents(enqueue, initializeOnly); }
 
   /** Free-form daemon-owned key/value state, backed by the same daemon_state
    * table the Claude probe hashes and the MCP backoff already use. The
@@ -1951,89 +1590,10 @@ export class HeadroomStore {
   setDaemonState(key: string, value: string): void {
     this.prepared("INSERT INTO daemon_state (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
-
-  /** Every persisted `source_health:` marker (notify.ts's source-health
-   * hysteresis, keyed by outage event and its semantic window), for the notifier's per-poll sweep. Mirrors
-   * planDowngrades()'s own daemon_state prefix scan. This is notify-layer-only
-   * state: the events table remains the complete, undamped truth record of
-   * every source_failed/source_recovered transition regardless of what the
-   * notifier has decided to hold back so far. */
-  sourceHealthPending(): Array<{ key: string; value: string }> {
-    return this.prepared("SELECT key, value FROM daemon_state WHERE key LIKE 'source_health:%'").all()
-      .map((row) => ({ key: String(row.key), value: String(row.value) }))
-      .filter((row) => row.value !== "");
-  }
-
-  /** The failed observation that opened one source outage. A source_failed
-   * event has one opening observation; later failed polls extend only its
-   * `last_seen_at`, keeping this a stable outage identity. */
-  sourceHealthOutage(eventId: string): SourceHealthOutage | undefined {
-    const row = this.prepared(`SELECT e.id AS event_id, e.meter_id, e.created_at, e.last_seen_at, o.window_json
-      FROM events e
-      JOIN json_each(e.evidence_observation_ids) evidence
-      JOIN observations o ON o.id = evidence.value
-      WHERE e.id = ? AND e.kind = 'source_failed'
-      ORDER BY o.id ASC LIMIT 1`).get(eventId);
-    if (!row || typeof row.event_id !== "string" || typeof row.meter_id !== "string" || typeof row.created_at !== "string") return undefined;
-    return {
-      event_id: row.event_id,
-      meter_id: row.meter_id,
-      window: row.window_json ? parseJson<Observation["window"]>(row.window_json, null) : null,
-      created_at: row.created_at,
-      last_seen_at: typeof row.last_seen_at === "string" ? row.last_seen_at : row.created_at,
-    };
-  }
-
-  private sourceHealthOutageClosedBefore(outage: SourceHealthOutage, before?: string): boolean {
-    const ending = before ? "AND e.created_at < ?" : "";
-    if (!outage.window) {
-      // This mirrors recoverWindowlessFailure(): a whole-meter outage closes
-      // on the next genuine source-recovered transition, regardless of the
-      // window that finally answered.
-      const row = this.prepared(`SELECT 1 FROM events e WHERE e.meter_id = ? AND e.kind = 'source_recovered'
-        AND e.created_at > ? ${ending} LIMIT 1`).get(outage.meter_id, outage.created_at, ...(before ? [before] : []));
-      return Boolean(row);
-    }
-    const match = windowSqlMatch(outage.window, "o.window_json");
-    const row = this.prepared(`SELECT 1 FROM events e
-      JOIN json_each(e.evidence_observation_ids) evidence
-      JOIN observations o ON o.id = evidence.value
-      WHERE e.meter_id = ? AND e.kind = 'source_recovered' AND e.created_at > ? ${ending}
-        AND o.freshness = 'fresh' AND ${match.sql}
-      LIMIT 1`).get(outage.meter_id, outage.created_at, ...(before ? [before] : []), ...match.params);
-    return Boolean(row);
-  }
-
-  /** The matching source outage only while it remains open. This is scoped by
-   * the failure's own semantic window: a newer fresh weekly row cannot hide
-   * an open failed 5h row, and vice versa. */
-  sourceHealthOpenOutage(eventId: string): SourceHealthOutage | undefined {
-    const outage = this.sourceHealthOutage(eventId);
-    return outage && !this.sourceHealthOutageClosedBefore(outage) ? outage : undefined;
-  }
-
-  /** Every source failure that the supplied recovery closes. This also finds
-   * failures delivered before source-health state existed, so an upgraded
-   * daemon can still deliver their legitimate recovery per channel. */
-  sourceHealthOutagesRecoveredBy(recoveryEventId: string): SourceHealthOutage[] {
-    const recovery = this.prepared(`SELECT e.meter_id, e.created_at, o.window_json
-      FROM events e
-      JOIN json_each(e.evidence_observation_ids) evidence
-      JOIN observations o ON o.id = evidence.value
-      WHERE e.id = ? AND e.kind = 'source_recovered' AND o.freshness = 'fresh'
-      ORDER BY o.id DESC LIMIT 1`).get(recoveryEventId);
-    if (!recovery || typeof recovery.meter_id !== "string" || typeof recovery.created_at !== "string") return [];
-    const recoveryMeter = recovery.meter_id;
-    const recoveryCreated = recovery.created_at;
-    const window = recovery.window_json ? parseJson<Observation["window"]>(recovery.window_json, null) : null;
-    const candidates = this.prepared("SELECT id FROM events WHERE meter_id = ? AND kind = 'source_failed' AND created_at < ? ORDER BY created_at ASC, id ASC")
-      .all(recoveryMeter, recoveryCreated)
-      .flatMap((row) => typeof row.id === "string" ? [row.id] : [])
-      .map((id) => this.sourceHealthOutage(id))
-      .filter((outage): outage is SourceHealthOutage => Boolean(outage))
-      .filter((outage) => !outage.window || sameSemanticWindow(outage.window, window));
-    return candidates.filter((outage) => !this.sourceHealthOutageClosedBefore(outage, recoveryCreated));
-  }
+  sourceHealthPending(): Array<{ key: string; value: string }> { return this.notifyStore.sourceHealthPending(); }
+  sourceHealthOutage(eventId: string): SourceHealthOutage | undefined { return this.notifyStore.sourceHealthOutage(eventId); }
+  sourceHealthOpenOutage(eventId: string): SourceHealthOutage | undefined { return this.notifyStore.sourceHealthOpenOutage(eventId); }
+  sourceHealthOutagesRecoveredBy(recoveryEventId: string): SourceHealthOutage[] { return this.notifyStore.sourceHealthOutagesRecoveredBy(recoveryEventId); }
 
   /** Atomically reserves an interval before a caller starts asynchronous
    * work. Keeping the reservation after a failed read prevents overlapping
@@ -2062,103 +1622,16 @@ export class HeadroomStore {
       throw error;
     }
   }
-
-  /**
-   * A vendor reset instant is presentation data, not a reliable identity:
-   * some endpoints calculate it relative to each read. Keep one canonical,
-   * minute-granular instant for the active meter/window in durable daemon
-   * state. A nearby report is the same window; a report more than five
-   * minutes away starts the next one.
-   */
-  windowKey(meterId: string, windowMinutes: number | null | undefined, resetsAt: string | null | undefined): string {
-    const minutes = windowMinutes ?? 0;
-    if (!resetsAt || !Number.isFinite(Date.parse(resetsAt))) return `${meterId}:${minutes}:unknown`;
-    const stateKey = `window_key:${meterId}:${minutes}`;
-    const reported = Math.floor(Date.parse(resetsAt) / 60_000) * 60_000;
-    const prior = this.daemonState(stateKey);
-    const priorAt = prior ? Date.parse(prior) : Number.NaN;
-    const canonical = Number.isFinite(priorAt) && Math.abs(reported - priorAt) <= 5 * 60_000
-      ? priorAt : reported;
-    const iso = new Date(canonical).toISOString();
-    if (iso !== prior) this.setDaemonState(stateKey, iso);
-    return `${meterId}:${minutes}:${iso}`;
-  }
-
-  /**
-   * Notification delivery ledger (src/notify.ts). One row per event per
-   * channel, so an event that was already delivered is never delivered twice
-   * however often the daemon re-reads it: the (event_id, channel) uniqueness
-   * constraint, not the caller, is what makes that true.
-   */
-  notifyEnqueue(eventId: string, channel: string, text: string, at: string): void {
-    this.prepared("INSERT OR IGNORE INTO notify_ledger (event_id,channel,status,attempts,text,detail,created_at,updated_at) VALUES (?,?,'pending',0,?,NULL,?,?)")
-      .run(eventId, channel, text, at, at);
-  }
-
-  /** A visible audit row for a notification that the delivery safety net
-   * deliberately held back. */
-  notifySuppress(eventId: string, channel: string, text: string, detail: string, at: string): void {
-    this.prepared("INSERT OR IGNORE INTO notify_ledger (event_id,channel,status,attempts,text,detail,created_at,updated_at) VALUES (?,?,'suppressed',0,?,?,?,?)")
-      .run(eventId, channel, text, detail, at, at);
-  }
-
-  /** The payload contains the stable semantic delivery identity. Keeping this
-   * lookup in the store makes the six-hour guard independent of event IDs. */
-  notifySentSince(channel: string, deliveryIdentity: string, since: string): boolean {
-    const rows = this.prepared("SELECT text FROM notify_ledger WHERE channel = ? AND status = 'sent' AND updated_at >= ?").all(channel, since);
-    return rows.some((row) => {
-      try { return (JSON.parse(String(row.text)) as { delivery_identity?: unknown }).delivery_identity === deliveryIdentity; }
-      catch { return false; }
-    });
-  }
-
-  /** The latest delivered rendered message for exactly one meter/window.
-   * Payload fields are intentionally inspected here instead of adding another
-   * schema column, so older ledgers stay readable during upgrades. */
-  notifyLastSentForWindow(channel: string, meter: string, windowKey: string): NotifyDelivery | undefined {
-    const rows = this.prepared("SELECT * FROM notify_ledger WHERE channel = ? AND status = 'sent' ORDER BY updated_at DESC, id DESC").all(channel);
-    for (const row of rows) {
-      try {
-        const payload = JSON.parse(String(row.text)) as { meter?: unknown; window_key?: unknown };
-        if (payload.meter === meter && payload.window_key === windowKey) return notifyFromRow(row);
-      } catch { /* Legacy plain-text rows have no window scope. */ }
-    }
-    return undefined;
-  }
-
-  /** Lookup for a deterministic notification identity. Projection delivery
-   * uses this ledger state to allow one plain alert and one escalation. */
-  notifyDelivery(eventId: string, channel: string): NotifyDelivery | undefined {
-    const row = this.prepared("SELECT * FROM notify_ledger WHERE event_id = ? AND channel = ?").get(eventId, channel);
-    return row ? notifyFromRow(row) : undefined;
-  }
-
-  /** Queued rows for one channel, oldest first: a single new event, or every
-   * event a quiet-hours window held back, which the caller sends as one
-   * batched message. */
-  notifyPending(channel: string, maxAttempts = 3, limit = 100): NotifyDelivery[] {
-    return this.prepared("SELECT * FROM notify_ledger WHERE channel = ? AND status = 'pending' AND attempts < ? ORDER BY created_at ASC, id ASC LIMIT ?")
-      .all(channel, maxAttempts, limit).map(notifyFromRow);
-  }
-
-  notifyDelivered(ids: number[], at: string): void {
-    if (!ids.length) return;
-    this.prepared(`UPDATE notify_ledger SET status = 'sent', detail = NULL, updated_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`).run(at, ...ids);
-  }
-
-  /** One failed attempt for each row: the attempt counter carries the retry
-   * budget, and a row that exhausts it stops being pending so the next poll
-   * does not pick it up again. */
-  notifyAttemptFailed(ids: number[], detail: string, at: string, maxAttempts = 3): void {
-    if (!ids.length) return;
-    const placeholders = ids.map(() => "?").join(",");
-    this.prepared(`UPDATE notify_ledger SET attempts = attempts + 1, detail = ?, updated_at = ?,
-      status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END WHERE id IN (${placeholders})`).run(detail, at, maxAttempts, ...ids);
-  }
-
-  notifyLedger(limit = 20): NotifyDelivery[] {
-    return this.prepared("SELECT * FROM notify_ledger ORDER BY updated_at DESC, id DESC LIMIT ?").all(limit).map(notifyFromRow);
-  }
+  windowKey(meterId: string, windowMinutes: number | null | undefined, resetsAt: string | null | undefined): string { return this.notifyStore.windowKey(meterId, windowMinutes, resetsAt); }
+  notifyEnqueue(eventId: string, channel: string, text: string, at: string): void { return this.notifyStore.notifyEnqueue(eventId, channel, text, at); }
+  notifySuppress(eventId: string, channel: string, text: string, detail: string, at: string): void { return this.notifyStore.notifySuppress(eventId, channel, text, detail, at); }
+  notifySentSince(channel: string, deliveryIdentity: string, since: string): boolean { return this.notifyStore.notifySentSince(channel, deliveryIdentity, since); }
+  notifyLastSentForWindow(channel: string, meter: string, windowKey: string): NotifyDelivery | undefined { return this.notifyStore.notifyLastSentForWindow(channel, meter, windowKey); }
+  notifyDelivery(eventId: string, channel: string): NotifyDelivery | undefined { return this.notifyStore.notifyDelivery(eventId, channel); }
+  notifyPending(channel: string, maxAttempts = 3, limit = 100): NotifyDelivery[] { return this.notifyStore.notifyPending(channel, maxAttempts, limit); }
+  notifyDelivered(ids: number[], at: string): void { return this.notifyStore.notifyDelivered(ids, at); }
+  notifyAttemptFailed(ids: number[], detail: string, at: string, maxAttempts = 3): void { return this.notifyStore.notifyAttemptFailed(ids, detail, at, maxAttempts); }
+  notifyLedger(limit = 20): NotifyDelivery[] { return this.notifyStore.notifyLedger(limit); }
 
   startLease(owner: string, meterId: string, expectedPercent: number | null, ttlMs: number, note: string | null, now = new Date(), actionClass: string | null = null): Lease {
     return this.leaseStore.startLease(owner, meterId, expectedPercent, ttlMs, note, now, actionClass);
@@ -2179,370 +1652,20 @@ export class HeadroomStore {
 
   endLease(id: string, owner: string, force = false, now = new Date()): Lease { return this.leaseStore.endLease(id, owner, force, now); }
   leases(meterId?: string, activeOnly = false, now = new Date()): Lease[] { return this.leaseStore.leases(meterId, activeOnly, now); }
-
-  /* -----------------------------------------------------------------------
-   * Orchestrator heartbeats and named wake-ups (timers). See migrations.ts's
-   * ADD_HEARTBEATS_AND_TIMERS for the schema and the reasoning: the daemon is
-   * the one process that survives a crashed orchestrator session, so it
-   * holds both.
-   * -------------------------------------------------------------------- */
-
-  /** True once this connection's own schema includes the heartbeats/timers
-   * tables. `open()` always migrates up first, so this is only ever false on
-   * a read-only, non-migrating connection (`openReadOnly()`) against a
-   * database a pre-0.2.0 daemon wrote and nothing has migrated since --
-   * queried by `heartbeats()`/`timers()` below so the cached-status path
-   * (mcp.ts's `cacheStatus`, commands/status.ts's `observe()`) reads that compatibility
-   * gap as "none registered" instead of throwing "no such table". */
-  private hasHeartbeatSchema(): boolean { return this.schemaVersion() >= HEARTBEATS_SCHEMA_VERSION; }
-
-  private addHeartbeatEvent(kind: Extract<EventKind, "heartbeat_lapsed" | "heartbeat_restored">, heartbeat: Heartbeat, at: string): void {
-    const metadata: NonNullable<HeadroomEvent["metadata"]> = { owner: heartbeat.owner, interval_ms: heartbeat.interval_ms, last_beat_at: heartbeat.last_beat_at, ...(kind === "heartbeat_lapsed" ? { resume_sentence: heartbeat.resume_sentence } : {}) };
-    // Deterministic on (kind, owner, the beat instant the lapse/restore is
-    // about): a lapse and the restore that later closes it always get
-    // different last_beat_at values (a beat updates last_beat_at before the
-    // lapse marker is ever read again), so this stays idempotent under
-    // INSERT OR IGNORE the same way addModelEvent's ids do, without ever
-    // colliding a lapse with the restore that follows it.
-    this.db.prepare("INSERT OR IGNORE INTO events (id,kind,origin,confidence,evidence_observation_ids,created_at,corrected_by,meter_id,principal_id,reason,last_seen_at,metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(`${kind}:${heartbeat.owner}:${heartbeat.last_beat_at}`, kind, "vendor_reported", 1, "[]", at, null, null, null, heartbeat.owner, null, JSON.stringify(metadata));
-  }
-
-  private heartbeatRow(owner: string): Heartbeat | undefined {
-    const row = this.db.prepare("SELECT * FROM heartbeats WHERE owner = ?").get(owner);
-    return row ? heartbeatFromRow(row) : undefined;
-  }
-
-  /**
-   * Records or refreshes one owner's heartbeat lease. `resumeSentence`
-   * `undefined` keeps whatever was registered before (a plain re-beat need
-   * not repeat it); `null` clears it explicitly. A beat that finds this
-   * heartbeat currently lapsed closes the lapse immediately -- rather than
-   * waiting for the next poll's checkHeartbeatLapses to notice -- and emits
-   * exactly one `heartbeat_restored` event for it.
-   */
-  heartbeatBeat(owner: string, intervalMs: number, resumeSentence: string | null | undefined, now = new Date()): Heartbeat {
-    const trimmed = owner.trim();
-    if (!trimmed) throw new Error("owner is required");
-    if (!Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error("interval must be positive");
-    const at = now.toISOString();
-    const existing = this.heartbeatRow(trimmed);
-    if (existing?.lapsed_since) this.addHeartbeatEvent("heartbeat_restored", existing, at);
-    const resume = resumeSentence === undefined ? existing?.resume_sentence ?? null : resumeSentence;
-    this.db.prepare(`INSERT INTO heartbeats (owner,interval_ms,resume_sentence,started_at,last_beat_at,lapsed_since,updated_at) VALUES (?,?,?,?,?,NULL,?)
-      ON CONFLICT(owner) DO UPDATE SET interval_ms = excluded.interval_ms, resume_sentence = excluded.resume_sentence, last_beat_at = excluded.last_beat_at, lapsed_since = NULL, updated_at = excluded.updated_at`)
-      .run(trimmed, Math.round(intervalMs), resume, existing?.started_at ?? at, at, at);
-    return this.heartbeatRow(trimmed)!;
-  }
-
-  /** Deregisters a heartbeat lease. Returns false when there was none --
-   * an idempotent stop is not an error. Does not itself emit
-   * `heartbeat_restored`: a deliberate stop is not a recovery worth a
-   * notification, and a lapsed heartbeat that is simply stopped should stay
-   * silent rather than announce a restore that never happened. */
-  heartbeatStop(owner: string): boolean {
-    const trimmed = owner.trim();
-    if (!trimmed) throw new Error("owner is required");
-    if (!this.heartbeatRow(trimmed)) return false;
-    this.db.prepare("DELETE FROM heartbeats WHERE owner = ?").run(trimmed);
-    return true;
-  }
-
-  /** Every registered heartbeat, most recently updated first. Reads as empty
-   * on a pre-migration-4 schema (see hasHeartbeatSchema()) rather than
-   * throwing "no such table". */
-  heartbeats(): Heartbeat[] {
-    if (!this.hasHeartbeatSchema()) return [];
-    return this.db.prepare("SELECT * FROM heartbeats ORDER BY updated_at DESC").all().map(heartbeatFromRow);
-  }
-
-  /**
-   * The daemon's per-poll pass: every heartbeat not already marked lapsed
-   * whose last beat is now overdue by more than 2x its own interval gets
-   * `lapsed_since` set to `now` and exactly one `heartbeat_lapsed` event --
-   * INSERT OR IGNORE on addHeartbeatEvent's deterministic id means a poll
-   * that somehow runs twice for the same lapse still produces only one.
-   * Never called from a beat/stop path, only from the daemon's own poll
-   * loop, so a heartbeat never lapses because a caller happened to invoke
-   * this at an unusual moment.
-   */
-  checkHeartbeatLapses(now = new Date()): void {
-    const at = now.toISOString();
-    for (const row of this.db.prepare("SELECT * FROM heartbeats WHERE lapsed_since IS NULL").all()) {
-      const heartbeat = heartbeatFromRow(row);
-      const elapsedMs = now.getTime() - Date.parse(heartbeat.last_beat_at);
-      if (!Number.isFinite(elapsedMs) || elapsedMs <= heartbeat.interval_ms * 2) continue;
-      this.db.prepare("UPDATE heartbeats SET lapsed_since = ?, updated_at = ? WHERE owner = ? AND lapsed_since IS NULL").run(at, at, heartbeat.owner);
-      this.addHeartbeatEvent("heartbeat_lapsed", heartbeat, at);
-    }
-  }
-
-  /** True while `owner` has a registered heartbeat currently considered
-   * lapsed. An owner with no heartbeat at all is never "lapsed" -- that is
-   * simply an orchestrator that never opted in, not a missed one. */
-  heartbeatLapsed(owner: string): boolean {
-    return this.heartbeatRow(owner.trim())?.lapsed_since != null;
-  }
-
-  private addTimerMissedEvent(timer: Timer, at: string): void {
-    const metadata: NonNullable<HeadroomEvent["metadata"]> = { owner: timer.owner, timer_name: timer.name, action: timer.action };
-    // meter_id and principal_id are both null, same as addHeartbeatEvent
-    // above: the owner is an orchestrator identity, not a vendor account or
-    // meter, so it belongs only in `reason`/metadata, never in the column a
-    // reader would otherwise read as "this event is about that principal".
-    this.db.prepare("INSERT OR IGNORE INTO events (id,kind,origin,confidence,evidence_observation_ids,created_at,corrected_by,meter_id,principal_id,reason,last_seen_at,metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(`timer_missed:${timer.owner}:${timer.name}:${timer.at}`, "timer_missed", "vendor_reported", 1, "[]", at, null, null, null, timer.owner, null, JSON.stringify(metadata));
-  }
-
-  /** Registers (or replaces, by the same owner+name) one named wake-up. A
-   * timer already fired or cleared under this owner+name is simply replaced
-   * by the new one, same as re-registering any other schedule -- attempts
-   * and failed_at reset too, so a re-set timer always gets a fresh delivery
-   * budget, and so do claimed_at/claim_token/delivery_id: an in-flight
-   * delivery of the OLD registration must never be able to confirm the NEW
-   * one as fired (its claim_token no longer matches any live row), and a
-   * fresh delivery_id means its inbox identity can never collide with
-   * whatever the old registration's own (possibly still in-flight) delivery
-   * already wrote.
-   *
-   * `owner` must be a valid inbox session id (the same SESSION_ID_PATTERN
-   * rule inbox.ts's own assertSessionId enforces) since a timer is always
-   * delivered there -- refused up front rather than stored and left to fail
-   * every delivery attempt forever. Likewise, the exact file
-   * `src/inbox.ts`'s `sendInboxMessageAt` will write for delivery --
-   * envelope wrapper, pretty-print whitespace, and all, not just the inner
-   * `{ timer, at, action }` body -- must already fit under the inbox's own
-   * per-message byte cap, checked here (via the same `serializeInboxEnvelope`
-   * inbox.ts itself writes with) before the row is ever stored, rather than
-   * discovered only once delivery starts failing and readInbox() silently
-   * refuses the oversized file it already wrote. */
-  setTimer(owner: string, name: string, at: string, action: string, ifMissed: "notify" | "drop", now = new Date()): Timer {
-    const trimmedOwner = owner.trim();
-    const trimmedName = name.trim();
-    if (!trimmedOwner || !trimmedName) throw new Error("owner and name are required");
-    if (!SESSION_ID_PATTERN.test(trimmedOwner) || isReservedSessionId(trimmedOwner)) throw new Error("owner must be a valid inbox session id: 1 to 64 characters of A-Z a-z 0-9 . _ - (not a bare . or ..), since a timer is delivered there");
-    if (!action.trim()) throw new Error("action is required");
-    if (!Number.isFinite(Date.parse(at))) throw new Error("at must be a valid ISO instant");
-    const isoAt = new Date(at).toISOString();
-    const deliveryId = generateTimerDeliveryId();
-    // The real send (src/heartbeat.ts's fireDueTimers) uses `now.toISOString()`
-    // at delivery time, not this one -- but every ISO instant serializes to
-    // the same 24-character length, so this estimate's byte count is exact
-    // regardless of the gap between "set" and "delivered".
-    const fileText = serializeInboxEnvelope({ kind: TIMER_DELIVERY_KIND, to: trimmedOwner, from: TIMER_DELIVERY_FROM, at: now.toISOString(), deliveryId, body: { timer: trimmedName, at: isoAt, action } });
-    const fileBytes = Buffer.byteLength(fileText, "utf8");
-    if (fileBytes > SAFE_READ_MAX_BYTES) throw new Error(`timer action is too large to ever be delivered: the serialized inbox file would be ${fileBytes} bytes, over the ${SAFE_READ_MAX_BYTES} byte cap`);
-    const createdAt = now.toISOString();
-    this.db.prepare(`INSERT INTO timers (owner,name,at,action,if_missed,created_at,fired_at,cleared_at,attempts,failed_at,claimed_at,claim_token,delivery_id) VALUES (?,?,?,?,?,?,NULL,NULL,0,NULL,NULL,NULL,?)
-      ON CONFLICT(owner,name) DO UPDATE SET at = excluded.at, action = excluded.action, if_missed = excluded.if_missed, created_at = excluded.created_at, fired_at = NULL, cleared_at = NULL, attempts = 0, failed_at = NULL, claimed_at = NULL, claim_token = NULL, delivery_id = excluded.delivery_id`)
-      .run(trimmedOwner, trimmedName, isoAt, action, ifMissed, createdAt, deliveryId);
-    return timerFromRow(this.db.prepare("SELECT * FROM timers WHERE owner = ? AND name = ?").get(trimmedOwner, trimmedName)!);
-  }
-
-  /** Pending timers (never fired, never cleared, never given up on) for one
-   * owner, or every owner's when omitted, soonest due first. Below
-   * HEARTBEATS_SCHEMA_VERSION (the `timers` table does not exist at all)
-   * this reads as empty rather than throwing "no such table". Between that
-   * and TIMER_DELIVERY_SCHEMA_VERSION (the table exists but not yet its
-   * `failed_at` column) the `failed_at IS NULL` term is dropped from the
-   * query instead of throwing "no such column": every pending row on that
-   * older shape is genuinely pending, since a database that old can never
-   * have given up on one in the first place. `timerFromRow` already
-   * synthesizes `attempts: 0, failed_at: null` for a row missing those
-   * columns. This never needs to reason about a delivery claim
-   * (`claimed_at`/`claim_token`, see claimTimer()'s own doc comment): a
-   * timer currently mid-delivery still belongs in this list exactly like
-   * any other not-yet-fired one. */
-  timers(owner?: string): Timer[] {
-    const version = this.schemaVersion();
-    if (version < HEARTBEATS_SCHEMA_VERSION) return [];
-    const excludeFailed = version >= TIMER_DELIVERY_SCHEMA_VERSION ? " AND failed_at IS NULL" : "";
-    const filter = owner ? `WHERE owner = ? AND fired_at IS NULL AND cleared_at IS NULL${excludeFailed}` : `WHERE fired_at IS NULL AND cleared_at IS NULL${excludeFailed}`;
-    return this.db.prepare(`SELECT * FROM timers ${filter} ORDER BY at ASC`).all(...(owner ? [owner] : [])).map(timerFromRow);
-  }
-
-  /** Pending timers at or past `now`, oldest due first -- the daemon's own
-   * per-poll/per-maintenance-pass firing query. Excludes a timer
-   * `releaseTimerClaim` has already given up on (`failed_at` set,
-   * MAX_TIMER_DELIVERY_ATTEMPTS reached), same as an already-fired or
-   * already-cleared one. A timer whose claim (`claimed_at`) is still fresh
-   * -- another pass is presumably delivering it right now -- is also
-   * excluded; one whose claim has gone stale (older than `claimStaleMs`,
-   * covering a hang that never crashed the process outright) is offered up
-   * again. Only ever reachable through the daemon's own fully-migrated
-   * store (never `openReadOnly()`), so no schema-compat concern here the
-   * way `timers()` above has. */
-  dueTimers(now = new Date(), claimStaleMs = TIMER_CLAIM_STALE_MS): DueTimer[] {
-    const staleThreshold = new Date(now.getTime() - claimStaleMs).toISOString();
-    return this.db.prepare("SELECT * FROM timers WHERE fired_at IS NULL AND cleared_at IS NULL AND failed_at IS NULL AND at <= ? AND (claimed_at IS NULL OR claimed_at <= ?) ORDER BY at ASC")
-      .all(now.toISOString(), staleThreshold)
-      .map((row) => ({ ...timerFromRow(row), delivery_id: deliveryIdOf(row) }));
-  }
-
-  /**
-   * Claims one due timer for delivery, before src/heartbeat.ts's
-   * fireDueTimers ever attempts the actual inbox write (filesystem I/O this
-   * synchronous store cannot do itself). This is a *recoverable* claim: it
-   * records `claimed_at`/a fresh `claim_token`, never the terminal
-   * `fired_at` -- that is set later, only by `confirmTimerDelivered`, once
-   * the inbox message is actually known durable. A claim a delivery attempt
-   * never resolves (process crash, or the daemon's own `stop()` racing this
-   * call) is therefore never mistaken for "delivered": it simply goes stale
-   * and `dueTimers()` offers the row again once `claimStaleMs` has passed,
-   * or immediately once this process restarts (`reclaimStaleTimerClaims()`,
-   * called unconditionally on daemon start).
-   *
-   * The same atomic `UPDATE ... WHERE claimed_at IS NULL OR claimed_at <=
-   * ?` guard that makes a stale claim reclaimable is also what makes two
-   * overlapping firing passes safe: whichever `UPDATE` lands first wins
-   * (`changes` becomes 0 for the loser, which gets `undefined` back), never
-   * a duplicate claim. Also raises one `timer_missed` event when
-   * `if_missed` is `notify` and this owner's heartbeat is currently lapsed
-   * -- `addTimerMissedEvent`'s own deterministic id keeps this idempotent
-   * even across a reclaimed retry of the same timer.
-   *
-   * Returns the claimed row plus its fresh `claim_token` (the caller's
-   * proof of this exact claim, required by both `confirmTimerDelivered` and
-   * `releaseTimerClaim`), or `undefined` when nothing matched -- already
-   * claimed by a concurrent pass, already terminal, gone, not actually due
-   * (see `at <= now` below), or -- with `expectedDeliveryId` given --
-   * replaced by a different registration since the caller's own snapshot.
-   *
-   * `expectedDeliveryId`: fireDueTimers's own `dueTimers()` scan is a
-   * snapshot, taken before any of that pass's deliveries start; awaiting
-   * an earlier timer's delivery in the same pass is a real gap in which a
-   * LATER snapshot entry's row can be replaced (a fresh `setTimer` for the
-   * same owner+name, e.g. with a future `at`). Without this check, this
-   * call would still happily re-claim that row under its OLD place in the
-   * snapshot: `at <= now` alone is not enough (the replacement can itself
-   * already be due), only the exact registration identity is. A caller
-   * with no snapshot to protect (a direct `headroom timer` RPC, every
-   * existing test that predates this) passes `undefined` and skips the
-   * check, same as before.
-   */
-  claimTimer(owner: string, name: string, now = new Date(), claimStaleMs = TIMER_CLAIM_STALE_MS, expectedDeliveryId?: number | null): ClaimedTimer | undefined {
-    const nowIso = now.toISOString();
-    const staleThreshold = new Date(now.getTime() - claimStaleMs).toISOString();
-    const row = this.db.prepare("SELECT * FROM timers WHERE owner = ? AND name = ? AND at <= ? AND fired_at IS NULL AND cleared_at IS NULL AND failed_at IS NULL AND (claimed_at IS NULL OR claimed_at <= ?)").get(owner, name, nowIso, staleThreshold);
-    if (!row) return undefined;
-    // A row set before ADD_TIMER_DELIVERY_ID migrated in (delivery_id
-    // NULL, the column added with no backfill) gets one assigned right
-    // here, atomically with the claim itself -- simpler and safer than
-    // ever claiming a row with no delivery identity to hand fireDueTimers.
-    const existingDeliveryId = deliveryIdOf(row);
-    if (expectedDeliveryId !== undefined && existingDeliveryId !== expectedDeliveryId) return undefined;
-    const claimToken = randomUUID();
-    const deliveryId = existingDeliveryId ?? generateTimerDeliveryId();
-    // The check above only proves the row's identity as of the SELECT that
-    // already happened -- a different connection can still replace this
-    // exact row (a fresh setTimer for the same owner+name) in the gap
-    // between that SELECT and this UPDATE. `delivery_id IS ?` repeats the
-    // identity check as part of the SAME atomic statement that performs the
-    // claim, so a replacement landing in that gap makes this UPDATE match
-    // zero rows instead of claiming whatever is live now under the identity
-    // that was true a moment ago. Omitted entirely when the caller passed
-    // no `expectedDeliveryId` (a direct RPC claim with no snapshot to
-    // protect), matching the pre-check just above.
-    const deliveryIdGuard = expectedDeliveryId !== undefined ? " AND delivery_id IS ?" : "";
-    const updateParams: unknown[] = [nowIso, claimToken, deliveryId, owner, name, nowIso, staleThreshold];
-    if (expectedDeliveryId !== undefined) updateParams.push(expectedDeliveryId);
-    const claimed = this.db.prepare(`UPDATE timers SET claimed_at = ?, claim_token = ?, delivery_id = ? WHERE owner = ? AND name = ? AND at <= ? AND fired_at IS NULL AND cleared_at IS NULL AND failed_at IS NULL AND (claimed_at IS NULL OR claimed_at <= ?)${deliveryIdGuard}`)
-      .run(...updateParams);
-    if (Number(claimed.changes) === 0) return undefined; // lost the race to a concurrent claim or a replacement since the SELECT above
-    const timer: ClaimedTimer = { ...timerFromRow(row), claim_token: claimToken, delivery_id: deliveryId };
-    if (timer.if_missed === "notify" && this.heartbeatLapsed(owner)) this.addTimerMissedEvent(timer, nowIso);
-    return timer;
-  }
-
-  /** Marks a claimed timer's delivery as durable -- the one and only place
-   * `fired_at` is ever set. Called by src/heartbeat.ts's fireDueTimers only
-   * after `src/inbox.ts`'s `sendInboxMessageAt` confirms the inbox message
-   * itself is on disk (freshly written, or already there from an earlier
-   * attempt this same call recognizes and treats as already-delivered --
-   * see that function's own doc comment for why that makes the whole
-   * claim-deliver-confirm sequence idempotent by timer identity even across
-   * a crash-and-retry). Only acts when `claimToken` still matches the live
-   * claim: a confirm racing a reclaim that already gave this timer to a
-   * different pass is simply a no-op (`false`), never a stale write. */
-  confirmTimerDelivered(owner: string, name: string, claimToken: string, now = new Date()): boolean {
-    const result = this.db.prepare("UPDATE timers SET fired_at = ?, claimed_at = NULL, claim_token = NULL WHERE owner = ? AND name = ? AND claim_token = ? AND fired_at IS NULL AND cleared_at IS NULL")
-      .run(now.toISOString(), owner, name, claimToken);
-    return Number(result.changes) > 0;
-  }
-
-  /** Releases a claim a delivery attempt is known to have failed (the inbox
-   * write itself threw), so a later firing pass sees this timer as pending
-   * again immediately, without waiting out `dueTimers()`'s own staleness
-   * window -- bounded: this also bumps `attempts`, and once it reaches
-   * `maxAttempts` the claim is released into `failed_at` instead of back to
-   * pending. `failed_at` permanently excludes the row from
-   * `dueTimers`/`nextMaintenanceDeadline` (never a delete -- same reasoning
-   * as `fired_at`/`cleared_at`, the row and its now-known reason stay
-   * inspectable). Only ever acts on the exact claim it was given
-   * (`claimToken` must still match): a timer independently cleared, or
-   * reclaimed/confirmed by a different pass in between, is never clobbered
-   * by a stale release. Returns `undefined` when that guard did not match
-   * (nothing to update), otherwise the attempt count just recorded and
-   * whether this call is what gave up on it for good. */
-  releaseTimerClaim(owner: string, name: string, claimToken: string, now = new Date(), maxAttempts = MAX_TIMER_DELIVERY_ATTEMPTS): { attempts: number; permanentlyFailed: boolean } | undefined {
-    const row = this.db.prepare("SELECT attempts FROM timers WHERE owner = ? AND name = ? AND claim_token = ? AND fired_at IS NULL AND cleared_at IS NULL").get(owner, name, claimToken) as { attempts: number } | undefined;
-    if (!row) return undefined;
-    const attempts = row.attempts + 1;
-    if (attempts >= maxAttempts) {
-      this.db.prepare("UPDATE timers SET attempts = ?, failed_at = ?, claimed_at = NULL, claim_token = NULL WHERE owner = ? AND name = ? AND claim_token = ?").run(attempts, now.toISOString(), owner, name, claimToken);
-      return { attempts, permanentlyFailed: true };
-    }
-    this.db.prepare("UPDATE timers SET attempts = ?, claimed_at = NULL, claim_token = NULL WHERE owner = ? AND name = ? AND claim_token = ?").run(attempts, owner, name, claimToken);
-    return { attempts, permanentlyFailed: false };
-  }
-
-  /** Resets every outstanding delivery claim unconditionally. Called once,
-   * by daemon.ts's `start()`, before the maintenance scheduler's first
-   * pass -- never during ordinary operation, where `dueTimers()`'s own
-   * staleness window (`claimStaleMs`) is what recovers a hung claim instead.
-   * A fresh daemon process starting up is proof that any claim found here
-   * is orphaned: this daemon refuses to start while another instance
-   * already holds its socket (see daemon.ts's `prepareSocket`), so no other
-   * process can still be mid-delivery against this store right now.
-   * Deliberately does not touch `attempts`/`failed_at`: a reclaimed timer
-   * keeps whatever delivery budget it already spent. Returns the number of
-   * rows reclaimed, for the caller's own log line. */
-  reclaimStaleTimerClaims(): number {
-    const result = this.db.prepare("UPDATE timers SET claimed_at = NULL, claim_token = NULL WHERE claimed_at IS NOT NULL AND fired_at IS NULL AND cleared_at IS NULL").run();
-    return Number(result.changes);
-  }
-
-  /** Idempotent: clearing an already-cleared or already-fired timer is not
-   * an error, it simply has nothing left to do. Returns false when no row
-   * matched owner+name at all. */
-  clearTimer(owner: string, name: string, now = new Date()): boolean {
-    const row = this.db.prepare("SELECT * FROM timers WHERE owner = ? AND name = ?").get(owner, name);
-    if (!row) return false;
-    this.db.prepare("UPDATE timers SET cleared_at = ? WHERE owner = ? AND name = ? AND cleared_at IS NULL").run(now.toISOString(), owner, name);
-    return true;
-  }
-
-  /**
-   * The earliest instant the daemon's own maintenance scheduler (daemon.ts's
-   * `scheduleMaintenance`) needs to wake up for: whichever comes first of the
-   * soonest pending timer's `at`, or the soonest still-live heartbeat's own
-   * lapse deadline (`last_beat_at + interval_ms * 2`, the same threshold
-   * `checkHeartbeatLapses` uses). `undefined` when neither a pending timer
-   * nor a non-lapsed heartbeat exists -- the scheduler falls back to its own
-   * capped default poll in that case rather than sleeping forever, since a
-   * `timer_set` or `heartbeat_beat` racing in right after this read must
-   * still be picked up promptly.
-   */
-  nextMaintenanceDeadline(): Date | undefined {
-    const soonestTimer = this.db.prepare("SELECT at FROM timers WHERE fired_at IS NULL AND cleared_at IS NULL AND failed_at IS NULL ORDER BY at ASC LIMIT 1").get() as { at: string } | undefined;
-    let earliest = soonestTimer ? Date.parse(soonestTimer.at) : undefined;
-    for (const row of this.db.prepare("SELECT interval_ms, last_beat_at FROM heartbeats WHERE lapsed_since IS NULL").all() as { interval_ms: number; last_beat_at: string }[]) {
-      const deadline = Date.parse(row.last_beat_at) + row.interval_ms * 2;
-      if (!Number.isFinite(deadline)) continue;
-      if (earliest === undefined || deadline < earliest) earliest = deadline;
-    }
-    return earliest === undefined ? undefined : new Date(earliest);
-  }
+  heartbeatBeat(owner: string, intervalMs: number, resumeSentence: string | null | undefined, now = new Date()): Heartbeat { return this.timerStore.heartbeatBeat(owner, intervalMs, resumeSentence, now); }
+  heartbeatStop(owner: string): boolean { return this.timerStore.heartbeatStop(owner); }
+  heartbeats(): Heartbeat[] { return this.timerStore.heartbeats(); }
+  checkHeartbeatLapses(now = new Date()): void { return this.timerStore.checkHeartbeatLapses(now); }
+  heartbeatLapsed(owner: string): boolean { return this.timerStore.heartbeatLapsed(owner); }
+  setTimer(owner: string, name: string, at: string, action: string, ifMissed: "notify" | "drop", now = new Date()): Timer { return this.timerStore.setTimer(owner, name, at, action, ifMissed, now); }
+  timers(owner?: string): Timer[] { return this.timerStore.timers(owner); }
+  dueTimers(now = new Date(), claimStaleMs = TIMER_CLAIM_STALE_MS): DueTimer[] { return this.timerStore.dueTimers(now, claimStaleMs); }
+  claimTimer(owner: string, name: string, now = new Date(), claimStaleMs = TIMER_CLAIM_STALE_MS, expectedDeliveryId?: number | null): ClaimedTimer | undefined { return this.timerStore.claimTimer(owner, name, now, claimStaleMs, expectedDeliveryId); }
+  confirmTimerDelivered(owner: string, name: string, claimToken: string, now = new Date()): boolean { return this.timerStore.confirmTimerDelivered(owner, name, claimToken, now); }
+  releaseTimerClaim(owner: string, name: string, claimToken: string, now = new Date(), maxAttempts = MAX_TIMER_DELIVERY_ATTEMPTS): { attempts: number; permanentlyFailed: boolean } | undefined { return this.timerStore.releaseTimerClaim(owner, name, claimToken, now, maxAttempts); }
+  reclaimStaleTimerClaims(): number { return this.timerStore.reclaimStaleTimerClaims(); }
+  clearTimer(owner: string, name: string, now = new Date()): boolean { return this.timerStore.clearTimer(owner, name, now); }
+  nextMaintenanceDeadline(): Date | undefined { return this.timerStore.nextMaintenanceDeadline(); }
 
   spendByOwner(options: { meter?: string; owner?: string; since?: string } = {}): SpendRow[] { return this.leaseStore.spendByOwner(options); }
 

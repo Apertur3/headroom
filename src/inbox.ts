@@ -22,7 +22,7 @@ import { lstat, readdir, rename } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isReservedSessionId, readBoundedRegularFile, safeOutputDirectory, serializeInboxEnvelope, writeFileAtomic, SAFE_READ_MAX_BYTES, SESSION_ID_PATTERN } from "./security.js";
-import { safeHeadroomDirectory } from "./store.js";
+import { safeHeadroomDirectory } from "./store-files.js";
 
 export const INBOX_KINDS = ["budget", "note", "handoff"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];

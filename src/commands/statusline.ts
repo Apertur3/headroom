@@ -5,7 +5,7 @@ import { formatStatuslineBar, snapshotFromStatuslinePayload, statuslineProfile, 
 import { readAccountsOrEmpty } from "../registry.js";
 import { safeOutputDirectory } from "../security.js";
 import { parseRenderOptions, renderedStatusline } from "../statusline-render.js";
-import { safeHeadroomDirectory } from "../store.js";
+import { safeHeadroomDirectory } from "../store-files.js";
 import { isAccountEnabled, isLocalAccount, type ProviderAccount } from "../types.js";
 import { readStdinText } from "./shared.js";
 
