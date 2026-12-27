@@ -15,7 +15,9 @@ export const CLAUDE_USAGE_SOURCE = "native:claude-usage";
 export const CLAUDE_USAGE_MIN_INTERVAL_MS = 10 * 60_000;
 /** A /usage reading stays in use this long when later runs fail: the statusline's figure can be stale for days. */
 const CLAUDE_USAGE_KEEP_MS = 30 * 60_000;
-const TIMEOUT_MS = 30_000;
+/** About 8 s on an idle machine, past 30 s on a busy one. A run that is cut off leaves the account unread
+ * until the next 10-minute slot, which is long enough to go stale and be refused work. */
+const TIMEOUT_MS = 60_000;
 const MAX_BUFFER = 8 * 1024 * 1024;
 /** `/usage` runs no model turn: it prints a usage_report (an experimental SDK
  * message, SDKUsageReport) and exits. No shell, no token handled by Headroom:
@@ -78,7 +80,7 @@ function newest(rows: Observation[]): Observation[] {
 
 /** The last good /usage rows of at most 30 minutes ago, newest per meter. Each successful run writes its own
  * `<key>.<ms>.rows.json` (no read-modify-write, so overlapping runs cannot lose each other's readings): a poll
- * during a run (5-30 s), after a failed run or after a partial report must still see /usage, or the statusline's
+ * during a run (5-60 s), after a failed run or after a partial report must still see /usage, or the statusline's
  * stale figure (99% after a free reset) wins and the meter flaps between sources. */
 async function lastGood(dir: string, key: string, now: Date): Promise<Observation[]> {
   const rows: Observation[] = [];

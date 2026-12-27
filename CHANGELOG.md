@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Reading a Claude account through `claude /usage` may take 60 seconds, up from 30. On a busy machine two runs in a row were cut off, so an account with plenty left went stale and `gate` refused it.
 - `headroom run` no longer dies on `EPERM ... headroom.db` inside an agent's sandbox after `gate` said yes. It still checks the quota, then launches without a booking and says so on stderr (`lease_id: null` and a notice with `--json`). A booking command that cannot work there now says the shell is sandboxed and that this is not a quota refusal, instead of a file error or "did not respond".
 - A busy daemon no longer makes `gate`, `plan`, `fill` and `lease list` (and their MCP tools) fail after 2 seconds: they answer from the stored readings. Booking commands wait up to 10 seconds.
 - A plain `headroom can` answers inside an agent's sandbox and beside a busy daemon too.
