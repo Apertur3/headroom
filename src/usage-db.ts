@@ -8,7 +8,7 @@
 import { createRequire } from "node:module";
 import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
-import { safeHeadroomDirectory } from "./store.js";
+import { safeHeadroomDirectory } from "./store-files.js";
 import { headroomHome } from "./paths.js";
 
 export interface UsageDatabase {

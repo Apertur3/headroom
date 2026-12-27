@@ -2,12 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  canonicalWindowJson,
-  HeadroomStore,
-  sameSemanticWindow,
-  windowSqlMatch,
-} from "../src/store.js";
+import { canonicalWindowJson, sameSemanticWindow, windowSqlMatch } from "../src/store-rows.js";
+import { HeadroomStore } from "../src/store.js";
 import type { Observation } from "../src/types.js";
 
 // All observations, accounts, and workers in this file are synthetic fixtures.

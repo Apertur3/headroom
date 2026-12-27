@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { attributeSpend, summarizeLearnedCost, type LearnedCost } from "./cost.js";
 import { LEASE_WINDOW_SPEND_SCHEMA_VERSION } from "./migrations.js";
+import { string, type Row, type StoreStatement } from "./store-rows.js";
 import type { EventKind, Lease, LeaseSpendWindow, SpendRow, StoredObservation } from "./types.js";
 
 /** How long an attributed spend row is kept before it is pruned on the next
@@ -8,18 +9,10 @@ import type { EventKind, Lease, LeaseSpendWindow, SpendRow, StoredObservation } 
  * enough that the table stays a working set rather than an archive. */
 export const SPEND_LEDGER_RETENTION_DAYS = 30;
 
-type Row = Record<string, unknown>;
-
-export interface LeaseStoreStatement {
-  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
-  get(...params: unknown[]): Row | undefined;
-  all(...params: unknown[]): Row[];
-}
-
 export interface LeaseStoreContext {
   readOnly(): boolean;
   exec(sql: string): void;
-  prepared(sql: string): LeaseStoreStatement;
+  prepared(sql: string): StoreStatement;
   schemaVersion(): number;
   freshBaseline(current: StoredObservation): StoredObservation | undefined;
   sameReset(left: string | null, right: string | null): boolean;
@@ -38,7 +31,6 @@ export interface SpendLedgerRow {
 }
 
 function number(value: unknown): number | null { return typeof value === "number" ? value : value === null ? null : Number(value); }
-function string(value: unknown): string | null { return typeof value === "string" ? value : null; }
 
 function leaseFromRow(row: Row): Lease {
   return { id: String(row.id), owner: String(row.owner), meter_id: String(row.meter_id), expected_percent: number(row.expected_percent), note: displayLeaseNote(string(row.note)), action_class: string(row.action_class), started_at: String(row.started_at), expires_at: String(row.expires_at), ended_at: string(row.ended_at), ended_reason: string(row.ended_reason), spent_percent: Number(row.spent_percent ?? 0) };
