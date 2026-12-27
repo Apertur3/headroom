@@ -8,7 +8,8 @@ import { daemonLogPath } from "./logs.js";
 import { safeError } from "./security.js";
 import { headroomVersion } from "./version.js";
 import { DAEMON_STOP_WAIT_MS } from "./daemon-stop.js";
-import type { ShutdownOutcome } from "./daemon.js";
+import { daemonRequest, requestDaemonShutdown, type ShutdownOutcome } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -91,13 +92,10 @@ async function defaultServiceRunner(command: string, args: string[]): Promise<{ 
 }
 
 async function defaultDaemonProbe(): Promise<boolean> {
-  // Loaded lazily: daemon.ts is the whole daemon, and only this one check needs it.
-  const { daemonRequest, socketPath } = await import("./daemon.js");
   return (await daemonRequest(socketPath(), "health", {}, 500, 500)).status === "available";
 }
 
 export async function defaultRequestShutdown(): Promise<ShutdownOutcome> {
-  const { requestDaemonShutdown, socketPath } = await import("./daemon.js");
   return requestDaemonShutdown(socketPath());
 }
 
@@ -105,7 +103,6 @@ export async function defaultRequestShutdown(): Promise<ShutdownOutcome> {
 export interface DaemonIdentity { version?: string; socket?: string }
 
 async function defaultDaemonIdentity(): Promise<DaemonIdentity | undefined> {
-  const { daemonRequest, socketPath } = await import("./daemon.js");
   const reply = await daemonRequest(socketPath(), "health", {}, 500, 500);
   if (reply.status !== "available" || !reply.result || typeof reply.result !== "object") return undefined;
   const health = reply.result as { version?: unknown; socket?: unknown; error?: unknown };
@@ -114,7 +111,6 @@ async function defaultDaemonIdentity(): Promise<DaemonIdentity | undefined> {
 }
 
 async function defaultExpectedIdentity(): Promise<DaemonIdentity> {
-  const { socketPath } = await import("./daemon.js");
   return { version: await headroomVersion(), socket: socketPath() };
 }
 

@@ -1,7 +1,8 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { SANDBOX_HINT, unresponsiveMessage, WRITE_HEALTH_TIMEOUT_MS } from "../access.js";
-import { daemonRequest, socketPath, socketPathProblem } from "../daemon.js";
+import { daemonRequest } from "../daemon-client.js";
+import { socketPath, socketPathProblem } from "../daemon-socket.js";
 import { AccountsMissingError, accountsPath, readAccounts, readAccountsOrEmpty } from "../registry.js";
 import { disabledPrincipalForMeter, disabledPrincipalReason, type Account, type Observation } from "../types.js";
 
@@ -125,7 +126,7 @@ export async function disabledMeterInList(meters: string[]): Promise<{ meter: st
 }
 
 /** A genuine JSON-RPC error reply is the FULL envelope (`{jsonrpc, id,
- * error}`) -- daemon.ts's rpc() only ever hands that whole object back on an
+ * error}`) -- daemon-client.ts's rpc() only ever hands that whole object back on an
  * error; on success it hands back just `reply.result`. A domain-level
  * success result that happens to carry its own plain "error" field (e.g.
  * plan's `{meter, error: "..."}`) never has a top-level `jsonrpc`, so

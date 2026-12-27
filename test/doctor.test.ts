@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { adapterCheck, antigravityOrphanCheck, doctorChecks, doctorFileStatus, homeCheck, hostPressureCheck } from "../src/doctor.js";
-import { checkedSocketPath } from "../src/daemon.js";
+import { checkedSocketPath } from "../src/daemon-socket.js";
 import { defaultHostGuardPolicy, type HostGuardPolicy, type HostHealth } from "../src/host-health.js";
 import type { ProcessEntry } from "../src/process-tree.js";
 import { HeadroomStore } from "../src/store.js";

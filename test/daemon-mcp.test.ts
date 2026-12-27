@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from "vitest";
 import { claudeGrantNeededReason } from "../src/adapters/claude.js";
 import { main } from "../src/cli.js";
 import * as config from "../src/config.js";
-import { daemonRequest, rpc, socketPath, HeadroomDaemon } from "../src/daemon.js";
+import { daemonRequest, rpc } from "../src/daemon-client.js";
+import { socketPath } from "../src/daemon-socket.js";
+import { HeadroomDaemon } from "../src/daemon.js";
 import * as logs from "../src/logs.js";
 import { tailDaemonLog } from "../src/logs.js";
 import { directStatus, handleMcp, serveMcp } from "../src/mcp.js";
@@ -95,7 +97,7 @@ describe("daemon JSON-RPC", () => {
     const store = await HeadroomStore.open(root); store.insert(oldDaemonRow); store.close();
     await withHeadroomHome(root, async () => {
       vi.useFakeTimers(); vi.setSystemTime(responseAt);
-      const daemon = await import("../src/daemon.js");
+      const daemon = await import("../src/daemon-client.js");
       const request = vi.spyOn(daemon, "daemonRequest").mockImplementation(async (_path, method) => ({
         status: "available" as const,
         result: method === "status" ? [oldDaemonRow]
@@ -142,7 +144,7 @@ describe("daemon JSON-RPC", () => {
       // The default (real) poller, not an injected fake: this exercises the
       // actual collector gate end to end through the daemon's own poll path.
       const daemon = await HeadroomDaemon.create({ home: root, path: join(root, "headroom.sock") });
-      const internal = daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<{ observations: Observation[] } | { rate_limited: true }> };
+      const internal = (daemon as unknown as { polling: unknown }).polling as { poll(principal: string | undefined, forced: boolean): Promise<{ observations: Observation[] } | { rate_limited: true }> };
       const result = await internal.poll(undefined, true);
       const observations = (result as { observations: Observation[] }).observations;
       const claudeRows = observations.filter((item) => item.principal_id === "claude-main");
@@ -660,7 +662,7 @@ describe("every scheduled vendor poll is audited, not only Claude's", () => {
   it("writes a 'poll' audit row for a non-Claude principal polled by the daemon's scheduler", async () => {
     const root = await mkdtemp(join(tmpdir(), "headroom-daemon-poll-audit-")); temporary.push(root);
     const daemon = await HeadroomDaemon.create({ home: root, path: join(root, "headroom.sock"), poller: async () => ({ observations: [fixture()], failures: [] }) });
-    const internal = daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
+    const internal = (daemon as unknown as { polling: unknown }).polling as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
     try {
       await internal.poll(undefined, true);
       const store = await HeadroomStore.open(root);
@@ -678,7 +680,7 @@ describe("every scheduled vendor poll is audited, not only Claude's", () => {
       home: root, path: join(root, "headroom.sock"),
       poller: async () => ({ observations: [fixture()], failures: ["codex-main source failed: Codex usage request failed (429)"] }),
     });
-    const internal = daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
+    const internal = (daemon as unknown as { polling: unknown }).polling as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
     try {
       await internal.poll(undefined, true);
       const store = await HeadroomStore.open(root);

@@ -43,7 +43,7 @@ describe("daemon disabled scheduling", () => {
     const previous = process.env.HEADROOM_HOME; process.env.HEADROOM_HOME = home;
     const poller = vi.fn(async () => ({ observations: [] as Observation[], failures: ["claude-2 source failed: should not be recorded"] }));
     const daemon = await HeadroomDaemon.create({ home, path: join(home, "headroom.sock"), poller });
-    const internal = daemon as unknown as {
+    const internal = (daemon as unknown as { polling: unknown }).polling as {
       schedulingStarted: boolean; schedulers: Map<string, ReturnType<typeof setTimeout>>;
       currentAccounts(): Promise<unknown>; schedulePrincipals(): Promise<void>; poll(principal: string | undefined, forced: boolean): Promise<unknown>;
     };

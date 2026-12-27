@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { COMMAND_LIST } from "../src/commands/help.js";
 import { main } from "../src/cli.js";
 import { completionCommand, completionMeterIds, generateBashScript, generateFishScript, generatePwshScript, generateZshScript } from "../src/completion.js";
-import { socketPath } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { HeadroomStore } from "../src/store.js";
 import { writeDiscoveredAccounts } from "../src/registry.js";
 import type { Observation } from "../src/types.js";

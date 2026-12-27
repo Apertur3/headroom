@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../src/model-catalog.js", () => ({ checkModelAvailability: mocks.checkModelAvailability }));
 vi.mock("../src/collector.js", () => ({ pollAccounts: mocks.pollAccounts }));
 vi.mock("../src/registry.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/registry.js")>(), readAccounts: mocks.readAccounts }));
-vi.mock("../src/daemon.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/daemon.js")>(), daemonRequest: mocks.daemonRequest }));
+vi.mock("../src/daemon-client.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/daemon-client.js")>(), daemonRequest: mocks.daemonRequest }));
 
 import { main } from "../src/cli.js";
 import { withHeadroomHome } from "./helpers/common.js";

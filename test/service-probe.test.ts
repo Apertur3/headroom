@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 const daemonRequest = vi.hoisted(() => vi.fn(async () => ({ status: "available" as const, result: {} })));
-vi.mock("../src/daemon.js", () => ({ daemonRequest, socketPath: () => "/tmp/headroom-probe-test.sock" }));
+vi.mock("../src/daemon-client.js", () => ({ daemonRequest }));
+vi.mock("../src/daemon-socket.js", () => ({ socketPath: () => "/tmp/headroom-probe-test.sock" }));
 
 import { installAndStartService } from "../src/service.js";
 

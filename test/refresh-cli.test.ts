@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { socketPath, HeadroomDaemon } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
+import { HeadroomDaemon } from "../src/daemon.js";
 import type { Observation } from "../src/types.js";
 import { useTemporary } from "./helpers/common.js";
 

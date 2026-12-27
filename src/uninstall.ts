@@ -12,7 +12,8 @@ import { headroomHome } from "./paths.js";
 import { readAccounts } from "./registry.js";
 import { safeError } from "./security.js";
 import { defaultRequestShutdown, servicePath, stopWindowsDaemon, uninstallService, waitForDaemonExit, windowsStopFailure } from "./service.js";
-import type { ShutdownOutcome } from "./daemon.js";
+import { daemonRequest, type ShutdownOutcome } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { DAEMON_STOP_WAIT_MS } from "./daemon-stop.js";
 import { defaultClaudeOnPath, isYes } from "./setup.js";
 import { isLocalAccount, type Account, type ProviderAccount } from "./types.js";
@@ -90,9 +91,8 @@ async function defaultRunServiceStop(command: string): Promise<number> {
 }
 
 async function defaultProbeDaemon(): Promise<boolean> {
-  // Loaded lazily, as service.ts does: daemon.ts is the whole daemon. Dials the current pipe name and
-  // falls back to the legacy one, so a daemon an older version started is seen too.
-  const { daemonRequest, socketPath } = await import("./daemon.js");
+  // Dials the current pipe name and falls back to the legacy one, so a daemon
+  // an older version started is seen too.
   return (await daemonRequest(socketPath(), "health", {}, 500, 500)).status === "available";
 }
 

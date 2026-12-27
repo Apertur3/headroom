@@ -51,8 +51,8 @@ export interface PollOptions {
  * form every adapter using ProviderHTTPError produces ("... (429)") or
  * Google's own bare "HTTP 429" formatting (AntigravityHTTPError, and the
  * Gemini Code Assist fallback's own errors), so a backoff decision never
- * silently misses one vendor's status-code wording. Exported so daemon.ts's
- * scheduler-level backoff shares the exact same detection.
+ * silently misses one vendor's status-code wording. Exported so
+ * daemon-polling.ts's scheduler-level backoff shares the exact same detection.
  */
 export const PROTECTED_STATUS_PATTERN = /\((?:401|403|429)\)|\bHTTP (?:401|403|429)\b/;
 

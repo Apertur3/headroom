@@ -260,7 +260,7 @@ describe("daemon writes the line after a poll", () => {
     });
     const daemon = await HeadroomDaemon.create({ home, path: join(home, "headroom.sock"), poller: async () => ({ observations: [fresh("claude-main"), fresh("claude-off")], failures: [] }) });
     try {
-      await (daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> }).poll(undefined, true);
+      await (daemon as unknown as { polling: { poll(principal: string | undefined, forced: boolean): Promise<unknown> } }).polling.poll(undefined, true);
     } finally {
       await daemon.stop();
       if (previous === undefined) delete process.env.HEADROOM_HOME; else process.env.HEADROOM_HOME = previous;

@@ -1,3 +1,5 @@
+import { daemonRequest } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { isMoneyCredit, leaseSpendText, moneyCreditText } from "./cost.js";
 import type { ReadStream, WriteStream } from "node:tty";
 import { readPolicy } from "./config.js";
@@ -93,7 +95,6 @@ export function applyDashboardRegistry(snapshot: DashboardSnapshot, registry: Da
 }
 
 export async function gatherDashboard(): Promise<DashboardModel> {
-  const { daemonRequest, socketPath } = await import("./daemon.js");
   // The daemon binds its socket below the canonicalized safe home. Using the
   // same path here matters when HEADROOM_HOME itself is a filesystem alias.
   const home = await safeHeadroomDirectory();

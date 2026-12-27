@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { rpc, daemonRequest, HeadroomDaemon, socketPath } from "../src/daemon.js";
+import { rpc, daemonRequest } from "../src/daemon-client.js";
+import { HeadroomDaemon } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { testSocketPath, withFakePlatform } from "./helpers/common.js";
 
 const temporary: string[] = [];

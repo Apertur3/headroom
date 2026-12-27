@@ -34,7 +34,7 @@ describe("HeadroomDaemon: a malformed policy.toml never stops or crashes poll sc
     const previous = process.env.HEADROOM_HOME; process.env.HEADROOM_HOME = root;
     const daemon = await HeadroomDaemonFor(root, path, async () => ({ observations: [], failures: [] }));
     try {
-      const internal = daemon as unknown as {
+      const internal = (daemon as unknown as { polling: unknown }).polling as {
         schedulers: Map<string, ReturnType<typeof setTimeout>>;
         schedulePrincipal(principal: string): Promise<void>;
         runScheduledPoll(principal: string): Promise<void>;

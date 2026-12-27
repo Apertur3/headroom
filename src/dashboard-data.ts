@@ -1,3 +1,5 @@
+import { daemonRequest } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { readPolicy } from "./config.js";
 import { withStatusInfo } from "./pace.js";
 import { readAccounts } from "./registry.js";
@@ -108,7 +110,6 @@ export interface DashboardRequestTimeouts {
 }
 
 export async function gatherDashboard(home?: string, timeouts: DashboardRequestTimeouts = {}): Promise<DashboardModel> {
-  const { daemonRequest, socketPath } = await import("./daemon.js");
   const directory = await safeHeadroomDirectory(home);
   const policyPromise = readPolicy();
   const [{ snapshot, direct }, policy, registry, version] = await Promise.all([

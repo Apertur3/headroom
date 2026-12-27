@@ -17,7 +17,8 @@
  * numbers never are.
  */
 import { readPolicy } from "./config.js";
-import { rpc, socketPath } from "./daemon.js";
+import { rpc } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { withEffectiveFreshness } from "./pace.js";
 import { disabledPrincipalNames, readCurrentReadings } from "./current-readings.js";
 import { defaultPolicy, paceDecision, reserveFor, type Policy } from "./policy.js";

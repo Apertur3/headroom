@@ -1,6 +1,7 @@
 import { describeServiceStart, installAndStartService, installService, uninstallService } from "../service.js";
 import { DAEMON_POST_STOP_EXIT_MS, DAEMON_STOP_DEADLINE_MS } from "../daemon-stop.js";
-import { HeadroomDaemon, socketPath } from "../daemon.js";
+import { HeadroomDaemon } from "../daemon.js";
+import { socketPath } from "../daemon-socket.js";
 import { appendDaemonLog, tailDaemonLog } from "../logs.js";
 import { clean, safeError } from "../security.js";
 

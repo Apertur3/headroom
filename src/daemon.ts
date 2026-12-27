@@ -1,31 +1,22 @@
-import { createConnection, createServer, type Server, type Socket } from "node:net";
-import { chmod, lstat, stat, unlink, readFile, writeFile } from "node:fs/promises";
-import { createHmac, randomBytes, timingSafeEqual, createHash } from "node:crypto";
-import { userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { chmod, lstat, unlink } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
+import { basename } from "node:path";
+import { pollAccounts } from "./collector.js";
 import { readPolicy } from "./config.js";
-import { connectDenied } from "./access.js";
-import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
-import { pollAccounts, PROTECTED_STATUS_PATTERN, type PollOptions, type PollResult } from "./collector.js";
-import { readCurrentReadings } from "./current-readings.js";
+import { daemonRequest, hasListener, type Json } from "./daemon-client.js";
+import { type Poller, Polling } from "./daemon-polling.js";
+import { auditSubjectFor, type DaemonRpcContext, dispatchDaemonRpc } from "./daemon-rpc.js";
+import { pipeAuthProof, pipeServerProof, safeTimingEqual, sessionToken, sha256Hex, socketPath, socketPathProblem } from "./daemon-socket.js";
 import { allowEngineStarts, refuseEngineStarts, setEngineSignalCleanup, terminateEngineGroups } from "./engine/group-run.js";
+import { DELIVERY_TIMEOUT_MS, fireDueTimers } from "./heartbeat.js";
 import { appendDaemonLog } from "./logs.js";
-import { canonicalizeHomeForPipe, headroomHome, joinForPlatform } from "./paths.js";
-import type { Policy } from "./policy.js";
-import { buildAgentLine, writeAgentLine } from "./agent-line.js"; import { experimentMarks } from "./experiment-watch.js";
 import { deliverNotifications, readNotifyConfig } from "./notify.js";
-import { checkModelAvailability } from "./model-catalog.js";
-import { fireDueTimers, DELIVERY_TIMEOUT_MS } from "./heartbeat.js";
-import { accountsPath, readAccounts } from "./registry.js";
-import { isAccountEnabled, isLocalAccount, type Account, type Observation, type ProviderAccount } from "./types.js";
+import { applyProxyPolicy, PROXY_UNSUPPORTED_NOTICE, safeError } from "./security.js";
 import { safeHeadroomDirectory } from "./store-files.js";
 import { HeadroomStore } from "./store.js";
-import { PROXY_UNSUPPORTED_NOTICE, applyProxyPolicy, safeError } from "./security.js";
+import type { Account } from "./types.js";
 import { headroomVersion } from "./version.js";
-import { auditSubjectFor, dispatchDaemonRpc, type DaemonRpcContext } from "./daemon-rpc.js";
-
-type Json = Record<string, unknown>;
-export type Poller = (principal?: string, options?: PollOptions) => Promise<PollResult>;
 
 /** What handleLine() actually hands back to the socket to write out: the
  * reply line always; the transcript-proof line only when this connection is
@@ -42,28 +33,24 @@ interface HandledLine { replyLine: string; proofLine?: string; authenticated: bo
  * in memory and how many can be open at once, rather than trusting every
  * caller on the machine to behave. */
 const MAX_CONNECTION_BUFFER_BYTES = 64 * 1024;
+
 const MAX_CONCURRENT_CONNECTIONS = 64;
-// Client-side bounds on a pipe reply (rpc(), below): a connection that never
-// authenticates can otherwise stream data forever and make this process
-// allocate without bound, or hold the promise open past any sane deadline
-// even though the inactivity timer keeps resetting on every byte it sends.
-const MAX_RPC_RESPONSE_BYTES = 256 * 1024;
-const RPC_ABSOLUTE_DEADLINE_MS = 10_000;
+
 /** Bounds for the daemon-owned maintenance timer (scheduleMaintenance): never
  * sleeps past a minute even with nothing registered yet, and never re-arms
  * faster than once a second even when a deadline just passed, so a stuck
  * clock or a deadline computed slightly in the past cannot turn this into a
  * hot loop. */
 const MAINTENANCE_MAX_DELAY_MS = 60_000;
+
 const MAINTENANCE_MIN_DELAY_MS = 1_000;
-/** How soon a principal whose poll schedule could not be computed (a
- * malformed accounts.toml or policy.toml) tries again. */
-const SCHEDULE_RETRY_DELAY_MS = 60_000;
+
 /** How long stop() waits for an in-flight maintenance/notifier pass to
  * finish before closing the store regardless -- generous relative to a
  * local inbox write (normally well under a second) while still bounding
  * shutdown against a genuinely stuck filesystem call. */
 const STOP_DRAIN_TIMEOUT_MS = 5_000;
+
 /** How long scheduleMaintenance() waits for an in-flight timer-firing pass
  * (timerFiringInFlight) before reading the next deadline and re-arming
  * anyway. fireDueTimers already bounds each individual delivery
@@ -73,8 +60,6 @@ const STOP_DRAIN_TIMEOUT_MS = 5_000;
  * account is enabled at all -- can never be stalled indefinitely by
  * awaiting it. */
 const MAINTENANCE_TIMER_WAIT_TIMEOUT_MS = 30_000;
-
-function sha256Hex(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
 
 /** Awaits every promise in `pending`, capped at `timeoutMs` -- used
  * wherever this daemon would otherwise wait on work it does not fully
@@ -94,133 +79,8 @@ async function boundedWait(pending: Promise<unknown>[], timeoutMs: number): Prom
   });
 }
 
-/** Current Windows pipe name -> the legacy name for the same user and home,
- * filled in by socketPath(). A process derives a pipe name for only a handful
- * of homes, so this never grows past a few entries. */
-const legacyPipeNames = new Map<string, string>();
-
-export function socketPath(home = headroomHome(), platform = process.platform, username = userInfo().username): string {
-  // joinForPlatform, not a bare join(): join() always uses the *host* OS's
-  // separator, which would mis-simulate a non-native `platform` argument
-  // (e.g. a "linux" home path on a real Windows host) with backslashes.
-  // A named pipe has no directory, so the pipe name carries a digest of the
-  // Headroom home: two homes for one Windows user (or two test daemons on
-  // one runner) get two pipes instead of fighting over one. The home is run
-  // through canonicalizeHomeForPipe first -- and only there -- so the
-  // daemon (which calls this with a realpath'd home) and a client (which
-  // calls it with the raw, un-resolved HEADROOM_HOME) always agree on one
-  // digest for one directory, whatever separator style or case either side
-  // happened to spell it with.
-  //
-  // The name is a digest only: the OS username goes into the hash, never into
-  // the name itself, because pipe names show up in handle and process
-  // listings and in logs (#137). The username stays part of the input so two
-  // Windows users who point HEADROOM_HOME at the same directory still get two
-  // pipes (named pipes share one machine-wide namespace).
-  if (platform === "win32") {
-    const canonicalHome = canonicalizeHomeForPipe(home, platform);
-    const digest = sha256Hex(`headroom-pipe-v2\u0000${username.toLowerCase()}\u0000${canonicalHome}`).slice(0, 16);
-    const path = `\\\\.\\pipe\\headroom-${digest}`;
-    legacyPipeNames.set(path, legacyWindowsPipeName(home, username));
-    return path;
-  }
-  return joinForPlatform(platform, home, "headroom.sock");
-}
-
-/** The pipe name versions up to 0.2.6 listened on, which embedded the
- * username. Only ever dialed as a fallback (see legacyPipeFallback); the
- * daemon itself never listens on it. */
-export function legacyWindowsPipeName(home: string, username = userInfo().username): string {
-  return `\\\\.\\pipe\\headroom-${username}-${sha256Hex(canonicalizeHomeForPipe(home, "win32")).slice(0, 8)}`;
-}
-
-/** The legacy pipe a client should try when nothing listens on `path`, so a
- * daemon an older version started (before an upgrade restarted it) is still
- * found. Windows only; undefined for any path socketPath() did not derive.
- * Drop this once releases that listen on the legacy name are out of use. */
-export function legacyPipeFallback(path: string, platform = process.platform): string | undefined {
-  return platform === "win32" ? legacyPipeNames.get(path) : undefined;
-}
-
-/** Why a Unix socket path cannot be bound, or undefined when it can. sun_path
- * includes a terminating NUL: 104 bytes on macOS, 108 on Linux. A Windows
- * named pipe has no such limit. Clients use this to treat an overlong path as
- * "no daemon" (and fall back to a direct read, as before); only the daemon
- * itself and `headroom doctor` turn it into an error. */
-export function socketPathProblem(path: string, platform = process.platform): string | undefined {
-  if (platform === "win32") return undefined;
-  const limit = platform === "darwin" ? 103 : 107;
-  const bytes = Buffer.byteLength(path, "utf8");
-  if (bytes <= limit) return undefined;
-  return `Headroom socket path "${path}" is ${bytes} bytes; the limit is ${limit} bytes on ${platform}. Set HEADROOM_HOME to a shorter directory.`;
-}
-
-/** socketPath() for the daemon's own listen: throws the explanation instead of
- * letting listen() fail with a bare EINVAL. */
-export function checkedSocketPath(home = headroomHome(), platform = process.platform, username = userInfo().username): string {
-  const path = socketPath(home, platform, username);
-  const problem = socketPathProblem(path, platform);
-  if (problem) throw new Error(problem);
-  return path;
-}
-
-const SESSION_FILE = "pipe-session-token";
-async function sessionToken(home = headroomHome(), create = false): Promise<string | undefined> {
-  const path = join(home, SESSION_FILE);
-  try {
-    const token = (await readFile(path, "utf8")).trim();
-    if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("invalid");
-    const info = await lstat(path);
-    if (info.isSymbolicLink() || !info.isFile() || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) throw new Error("unsafe");
-    return token;
-  } catch (error: unknown) {
-    if (!create) return undefined;
-    const token = randomBytes(32).toString("hex");
-    await writeFile(path, `${token}\n`, { mode: 0o600, flag: "w" });
-    if (process.platform !== "win32") await chmod(path, 0o600);
-    return token;
-  }
-}
-/** HMAC of a per-connection server nonce, keyed by the session token. The
- * client proves it holds the token by sending this proof; the raw token
- * itself never has to cross the pipe, so another local user who squats the
- * predictable pipe name before the real daemon starts (and so gets a live
- * connection from an unsuspecting client) learns nothing usable -- an HMAC
- * output does not reveal its key. */
-function pipeAuthProof(token: string, nonce: string): string { return createHmac("sha256", token).update(`headroom-pipe-auth-v1:${nonce}`).digest("hex"); }
-
-/** The other half of mutual authentication: proves the *server* holds the
- * session token, so a process that squats the pipe path before the real
- * daemon starts cannot forge answers even though the nonces it needs travel
- * in plain text. Binding both the server's own per-connection nonce and the
- * client's freshly generated one means a reply captured on one connection
- * (for example a `health` reply, which needs no client proof to request)
- * can never be replayed on another connection -- the pair never repeats.
- *
- * v2 additionally binds the transcript itself: requestHash and replyHash are
- * SHA-256 hex digests of the exact bytes the server received for the request
- * line and is about to send for the reply line. v1 bound only the nonce pair,
- * which is enough to stop replay across connections but not enough to stop a
- * live relay that forwards a genuine nonce handshake and then substitutes the
- * request it actually sends the real daemon, or the reply it hands back to
- * the waiting client -- the nonce pair alone never changes when the payload
- * does. Binding both hashes closes that gap: any substitution on either side
- * changes a hash, and the proof no longer verifies. */
-function pipeServerProof(token: string, serverNonce: string, clientNonce: string, requestHash: string, replyHash: string): string {
-  return createHmac("sha256", token).update(`headroom-pipe-server-v2:${serverNonce}:${clientNonce}:${requestHash}:${replyHash}`).digest("hex");
-}
-
-/** Byte-length-safe constant-time string compare. Buffer.from(x).length is a
- * byte count, not the string's UTF-16 length; comparing string.length before
- * calling timingSafeEqual (the prior check) can pass while the byte buffers
- * still differ in length, which throws instead of just failing closed. */
-function safeTimingEqual(a: string, b: string): boolean {
-  const bufferA = Buffer.from(a, "utf8");
-  const bufferB = Buffer.from(b, "utf8");
-  return bufferA.length === bufferB.length && bufferA.length > 0 && timingSafeEqual(bufferA, bufferB);
-}
-
 function rpcResult(id: unknown, result: unknown): Json { return { jsonrpc: "2.0", id: id ?? null, result }; }
+
 function rpcError(id: unknown, code: number, message: string): Json { return { jsonrpc: "2.0", id: id ?? null, error: { code, message } }; }
 
 function callerFrom(params: Json): string {
@@ -246,17 +106,12 @@ export interface ConnectionLimits {
    * writes without bound, once its own unwritten output exceeds this. */
   maxPendingWriteBytes: number;
 }
+
 const DEFAULT_CONNECTION_LIMITS: ConnectionLimits = { handshakeDeadlineMs: 5_000, idleTimeoutMs: 30_000, maxPendingWriteBytes: 1024 * 1024 };
 
 export class HeadroomDaemon {
   private server: Server | undefined;
-  private readonly inFlight = new Map<string, Promise<PollResult>>();
-  private readonly lastPoll = new Map<string, number>();
-  private readonly backoff = new Map<string, { failures: number; until: number }>();
-  private readonly schedulers = new Map<string, NodeJS.Timeout>();
-  private accounts: Account[] = [];
-  private accountsMtime: string | undefined;
-  private schedulingStarted = false;
+  private readonly polling: Polling;
   private stopping = false;
   private sessionToken: string | undefined;
   private connectionCount = 0;
@@ -312,7 +167,7 @@ export class HeadroomDaemon {
    * never stops itself from inside the request handler, so the reply is always written first. */
   readonly shutdownRequested: Promise<void> = new Promise<void>((resolve) => { this.resolveShutdownRequest = resolve; });
 
-  private constructor(private readonly rawStore: HeadroomStore, private readonly path: string, private readonly poller: Poller, private readonly home: string, private readonly connectionLimits: ConnectionLimits, private readonly deliveryTimeoutMs: number = DELIVERY_TIMEOUT_MS) {
+  private constructor(private readonly rawStore: HeadroomStore, private readonly path: string, poller: Poller, private readonly home: string, private readonly connectionLimits: ConnectionLimits, private readonly deliveryTimeoutMs: number = DELIVERY_TIMEOUT_MS) {
     const guarded = (assertUsable: () => void): HeadroomStore => new Proxy(rawStore, {
       get: (target, property) => {
         const value = Reflect.get(target, property, target);
@@ -325,17 +180,25 @@ export class HeadroomDaemon {
     this.guardedStore = guarded(() => this.assertStoreUsable());
     this.drainingStore = guarded(() => this.assertStoreOpen());
     const daemon = this;
+    this.polling = new Polling({
+      get store(): HeadroomStore { return daemon.store; },
+      get storeWhileDraining(): HeadroomStore { return daemon.storeWhileDraining; },
+      get stopping(): boolean { return daemon.stopping; },
+      home, poller,
+      trackNotify: (promise) => this.trackNotify(promise),
+      runMaintenancePass: (now) => this.runMaintenancePass(now),
+    });
     this.rpcContext = {
       get store(): HeadroomStore { return daemon.store; },
-      get accounts(): Account[] { return daemon.accounts; },
-      currentAccounts: () => this.currentAccounts(),
-      poll: (principal, forced) => this.poll(principal, forced),
-      servedStatus: (policy, now) => this.servedStatus(policy, now),
+      get accounts(): Account[] { return daemon.polling.accounts; },
+      currentAccounts: () => this.polling.currentAccounts(),
+      poll: (principal, forced) => this.polling.poll(principal, forced),
+      servedStatus: (policy, now) => this.polling.servedStatus(policy, now),
       auditQuietly: (caller, method, subject, outcome) => this.auditQuietly(caller, method, subject, outcome),
       health: () => {
         const state = this.stopping ? "stopping" : "running";
         // Lets install-service tell a daemon an older install started (after an in-place upgrade) from a current one.
-        const build = (version: string) => ({ state, socket: this.path, version, in_flight: this.inFlight.size, backoff: [...this.backoff.entries()].map(([principal, item]) => ({ principal, until: new Date(item.until).toISOString(), failures: item.failures })) });
+        const build = (version: string) => ({ state, socket: this.path, version, ...this.polling.health() });
         return this.startedVersion !== undefined ? build(this.startedVersion) : headroomVersion().then(build);
       },
     };
@@ -396,8 +259,7 @@ export class HeadroomDaemon {
     await this.bindWithRaceGuard();
     if (process.platform !== "win32") await chmod(this.path, 0o600);
     this.installReloadHandlers();
-    await this.schedulePrincipals();
-    this.schedulingStarted = true;
+    await this.polling.start();
     // Unconditional, before the maintenance scheduler's first pass: a fresh
     // process starting up is proof that any outstanding delivery claim
     // (store.ts's timers.claimed_at) belongs to a now-dead prior instance --
@@ -420,8 +282,7 @@ export class HeadroomDaemon {
     // Before anything below can await: no engine read may start from here on,
     // including one queued behind a read the sweep further down will kill.
     refuseEngineStarts();
-    for (const timer of this.schedulers.values()) clearTimeout(timer);
-    this.schedulers.clear();
+    this.polling.stop();
     if (this.maintenanceTimer) clearTimeout(this.maintenanceTimer);
     this.maintenanceTimer = undefined;
     // Any engine read still running must not outlive the daemon: TERM, then
@@ -864,424 +725,8 @@ export class HeadroomDaemon {
     this.maintenanceTimer = timer;
   }
 
-  /** The enriched readings the `status` RPC serves, and the agent line is
-   * built from. Disabled principals are excluded from capacity: their rows
-   * are dropped before anything is computed. */
-  private servedStatus(policy: Policy, now: Date): Observation[] {
-    // A principal currently sitting out a live vendor 429 backoff (see
-    // poll()'s own backoff bookkeeping) still serves whatever it last
-    // read, unchanged, except its reason: naming the real deadline this
-    // backoff actually lifts at beats repeating the original failure
-    // message, which only grows staler while the backoff runs.
-    return readCurrentReadings(this.store, { accounts: this.accounts, onlyConfigured: true, stalenessMinutes: policy.staleness_minutes, now, backoffUntil: (id) => this.backoff.get(id)?.until ?? this.backoff.get("all")?.until }).observations;
-  }
-
-  /** Rewrites line.txt and line.json (issue #149) from this poll's readings.
-   * Built synchronously while the store is known open, written in the
-   * background and drained by stop() like a notification pass; a failure is
-   * logged and never fails the poll. */
-  private refreshAgentLine(policy: Policy): void {
-    try {
-      const now = new Date();
-      const principals = this.accounts.filter((account) => isAccountEnabled(account) && !isLocalAccount(account)).map((account) => account.name);
-      const line = buildAgentLine(this.servedStatus(policy, now), policy, principals, now, experimentMarks(this.storeWhileDraining), (meters) => this.store.recentUnscheduledResets(meters, now, 10_080).map((item) => item.meter_id));
-      this.trackNotify(writeAgentLine(this.home, line)
-        .catch((error: unknown) => appendDaemonLog(`agent line write failed: ${safeError(error)}`, this.home)));
-    } catch (error) {
-      void appendDaemonLog(`agent line build failed: ${safeError(error)}`, this.home);
-    }
-  }
-
-  private async poll(principal: string | undefined, forced: boolean): Promise<PollResult | { rate_limited: true }> {
-    const key = principal ?? "all";
-    const now = Date.now();
-    // See runMaintenancePass's own doc comment: this call and the
-    // independent maintenance timer both funnel through the same
-    // claimDaemonInterval-guarded pass, so racing the two is safe.
-    void this.runMaintenancePass(new Date(now))
-      .catch((error: unknown) => appendDaemonLog(`maintenance pass failed: ${safeError(error)}`, this.home));
-    const policy = await readPolicy(); // mtime/reload safe: no cached config survives a request or SIGHUP.
-    // Settings can enable notifications without restarting the daemon. Take
-    // the history boundary before this poll creates its first eligible event.
-    if ((await readNotifyConfig(this.home))?.channels.length) this.store.initializeNotificationEvents();
-    const interval = (policy.principal_intervals[principal ?? ""] ?? policy.poll_interval_minutes) * 60_000;
-    const blocked = this.backoff.get(key);
-    if (blocked && blocked.until > now) return { rate_limited: true };
-    if (!forced && principal === undefined) {
-      try {
-        const accounts = await this.currentAccounts();
-        const enabled = accounts.filter(isAccountEnabled);
-        if (enabled.length && enabled.every((account) => (this.lastPoll.get(account.name) ?? 0) + (policy.principal_intervals[account.name] ?? policy.poll_interval_minutes) * 60_000 > now)) return { observations: [], failures: [] };
-      } catch { /* A collection pass returns the useful configuration error. */ }
-    }
-    if (forced && (this.lastPoll.get(key) ?? 0) + interval > now) return { rate_limited: true };
-    if (!forced && (this.lastPoll.get(key) ?? 0) + interval > now) return { observations: [], failures: [] };
-    const accounts = await this.currentAccounts();
-    const enabledAccounts = accounts.filter(isAccountEnabled);
-    if (principal && accounts.some((account) => account.name === principal && !isAccountEnabled(account))) return { observations: [], failures: [] };
-    if (!principal && accounts.length && !enabledAccounts.length) return { observations: [], failures: [] };
-    // Records which probe binary this poll is about to run, before it runs.
-    // Idempotent, so two concurrent poll() calls racing here (before the
-    // inFlight check/set pair right below, which must stay await-free to keep
-    // coalescing them into one poller call) doing this twice is harmless.
-    await syncClaudeProbeState(this.store);
-    const current = this.inFlight.get(key);
-    if (current) return current;
-    // The interval gates above ran before several awaits. A concurrent poll
-    // that both started and finished during them left no in-flight entry to
-    // join, yet did set lastPoll: without this re-check the late arrival
-    // would fire a second, duplicate vendor poll. Same await-free step as
-    // the inFlight check and set, so nothing can slip in between.
-    if (!forced && (this.lastPoll.get(key) ?? 0) + interval > Date.now()) return { observations: [], failures: [] };
-    const task = this.poller(principal, {
-      claudeGrant: claudeGrantGate(this.store),
-    }).then((rawResult) => {
-      // Keep the daemon's bookkeeping closed even for an injected poller:
-      // disabled rows must not create observations, source events, or alerts.
-      const disabled = new Set(accounts.filter((account) => !isAccountEnabled(account)).map((account) => account.name));
-      const result = {
-        ...rawResult,
-        observations: rawResult.observations.filter((item) => !disabled.has(item.principal_id)),
-        failures: rawResult.failures.filter((failure) => ![...disabled].some((name) => failure.startsWith(`${name} source failed`))),
-      };
-      this.lastPoll.set(key, Date.now());
-      for (const id of new Set(result.observations.map((item) => item.principal_id))) this.lastPoll.set(id, Date.now());
-      this.store.insertPoll(result.observations);
-      this.store.leases();
-      this.refreshAgentLine(policy);
-      // Human-facing delivery of the events the inserts above just detected.
-      // Deliberately not awaited here: a slow or failing notification
-      // channel must never delay a poll, and the ledger inside carries its
-      // own retries. Tracked in notifyInFlight so stop() still drains it
-      // before closing the store (see stop()'s own comment).
-      this.trackNotify(deliverNotifications(this.storeWhileDraining, { home: this.home })
-        .catch((error: unknown) => appendDaemonLog(`notify pass failed: ${safeError(error)}`, this.home)));
-      // Model-catalog reads are throttled to at most once per hour per
-      // principal on their own (see MODEL_CHECK_INTERVAL_MS), independent of
-      // this poll's own interval, so piggybacking here adds no load to the
-      // ordinary quota poll cadence. Deliberately not awaited, same reason
-      // as the notification pass above.
-      void checkModelAvailability(this.store, accounts.filter((account): account is ProviderAccount => !isLocalAccount(account) && isAccountEnabled(account)))
-        .catch((error: unknown) => appendDaemonLog(`model availability check failed: ${safeError(error)}`, this.home));
-      // A gate-blocked skip renders the exact same failed observation reason
-      // as a real denial on purpose (see PollResult.claudeProbeOutcomes), so
-      // the audit outcome comes from the collector's own record of what it
-      // did, never from inspecting the observations after the fact.
-      for (const [principalId, outcome] of Object.entries(result.claudeProbeOutcomes ?? {})) {
-        if (!disabled.has(principalId)) this.store.audit("daemon", "claude_probe", principalId, outcome);
-      }
-      // Every scheduled vendor poll is audited, not only Claude's (which
-      // already gets its own claude_probe row above): a non-Claude principal
-      // that failed to fetch must leave the same evidence trail.
-      for (const principalId of new Set(result.observations.map((item) => item.principal_id))) {
-        if (result.claudeProbeOutcomes && principalId in result.claudeProbeOutcomes) continue;
-        const failed = result.failures.some((failure) => failure.startsWith(`${principalId} source failed`));
-        this.store.audit("daemon", "poll", principalId, failed ? "failed" : "ok");
-      }
-      // A Claude Keychain denial/timeout no longer gets a timed backoff: the
-      // grant gate (set above, and by the collector on this very denial)
-      // already stops the next poll from retrying until the operator runs
-      // `headroom keychain grant`, which is a stronger and more honest signal
-      // than a fixed hour.
-      const protectedFailure = result.failures.some((failure) => PROTECTED_STATUS_PATTERN.test(failure));
-      if (protectedFailure) {
-        const previous = this.backoff.get(key)?.failures ?? 0;
-        this.backoff.set(key, { failures: previous + 1, until: Date.now() + Math.min(3_600_000, 60_000 * 2 ** previous) });
-      } else this.backoff.delete(key);
-      return result;
-    }).finally(() => this.inFlight.delete(key));
-    this.inFlight.set(key, task);
-    return task;
-  }
-
-  private async schedulePrincipals(): Promise<void> {
-    if (this.stopping) return;
-    for (const timer of this.schedulers.values()) clearTimeout(timer);
-    this.schedulers.clear();
-    try { for (const account of (await this.currentAccounts()).filter(isAccountEnabled)) this.schedulePrincipal(account.name); }
-    catch { this.schedulePrincipal("all"); }
-  }
-
-  /** Never rejects: every caller is detached, and an unhandled rejection
-   * ends the daemon. A malformed accounts.toml or policy.toml keeps the
-   * principal on a retry timer, so polling resumes once the file is fixed. */
-  private async schedulePrincipal(principal: string): Promise<void> {
-    let delay = SCHEDULE_RETRY_DELAY_MS;
-    try {
-      if (principal !== "all") {
-        const account = (await this.currentAccounts()).find((item) => item.name === principal);
-        if (!account || !isAccountEnabled(account)) { this.schedulers.delete(principal); return; }
-      }
-      const policy = await readPolicy();
-      const minutes = policy.principal_intervals[principal] ?? policy.poll_interval_minutes;
-      delay = Math.max(1_000, minutes * 60_000 * (0.8 + Math.random() * 0.4));
-    } catch (error) {
-      void appendDaemonLog(`poll scheduling for ${principal} failed, retrying: ${safeError(error)}`, this.home);
-    }
-    if (this.stopping) return;
-    const timer = setTimeout(() => { void this.runScheduledPoll(principal); }, delay);
-    timer.unref(); this.schedulers.set(principal, timer);
-  }
-
-  private async runScheduledPoll(principal: string): Promise<void> {
-    try { await this.poll(principal === "all" ? undefined : principal, false); }
-    catch (error) { void appendDaemonLog(`scheduled poll for ${principal} failed: ${safeError(error)}`, this.home); }
-    finally { this.schedulers.delete(principal); void this.schedulePrincipal(principal); }
-  }
-
   private installReloadHandlers(): void {
-    process.on("SIGHUP", () => { this.lastPoll.clear(); this.backoff.clear(); this.accountsMtime = undefined; void this.schedulePrincipals(); });
+    process.on("SIGHUP", () => this.polling.reload());
   }
 
-  /** Reloads principal scheduling when accounts.toml changes without a restart. */
-  private async currentAccounts(): Promise<Account[]> {
-    let mtime: string;
-    try { const info = await stat(accountsPath()); mtime = `${info.mtimeMs}:${info.size}`; }
-    catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.accounts = []; this.accountsMtime = undefined;
-        return this.accounts;
-      }
-      throw error;
-    }
-    if (this.accountsMtime === mtime) return this.accounts;
-    const accounts = await readAccounts();
-    const priorAccounts = new Map(this.accounts.map((account) => [account.name, account]));
-    const prior = new Set(priorAccounts.keys());
-    const next = new Set(accounts.map((account) => account.name));
-    this.accounts = accounts;
-    this.accountsMtime = mtime;
-    for (const name of prior) if (!next.has(name) || !isAccountEnabled(accounts.find((account) => account.name === name)!)) {
-      const timer = this.schedulers.get(name);
-      if (timer) clearTimeout(timer);
-      this.schedulers.delete(name);
-      this.lastPoll.delete(name);
-      this.backoff.delete(name);
-    }
-    if (this.schedulingStarted) for (const account of accounts) if (isAccountEnabled(account) && (!prior.has(account.name) || !isAccountEnabled(priorAccounts.get(account.name)!))) void this.schedulePrincipal(account.name);
-    return this.accounts;
-  }
-}
-
-async function socketExists(path: string): Promise<boolean> {
-  if (process.platform === "win32") return false;
-  try { return (await lstat(path)).isSocket(); }
-  catch { return false; }
-}
-
-/** A bare connect() probe, deliberately separate from the RPC/health
- * protocol in rpc()/daemonRequest(): it asks the kernel only whether
- * *anyone* is listening at `path`, never sends a request line, and never
- * waits out a health timeout. ECONNREFUSED (nothing bound to the path) and
- * ENOENT (the file vanished between the caller's lstat and this connect) are
- * the only outcomes that mean "no listener" -- resolved as `false`. Anything
- * else, including an error this process cannot interpret (e.g. EACCES), is
- * treated conservatively as "a listener might be there": prepareSocket()
- * then leaves the file alone and falls through to the existing health-based
- * check rather than ever unlinking on an ambiguous signal. */
-async function hasListener(path: string, timeoutMs = 1000): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = createConnection(path);
-    // A probe that neither connects nor fails in time is ambiguous: treat it as
-    // a possible listener so startup never hangs and never unlinks on a guess.
-    const timer = setTimeout(() => finish(true), timeoutMs);
-    const finish = (value: boolean): void => { clearTimeout(timer); socket.destroy(); resolve(value); };
-    socket.once("connect", () => finish(true));
-    socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code !== "ECONNREFUSED" && error.code !== "ENOENT"));
-  });
-}
-
-/**
- * Probe health separately from a potentially slow request. A live daemon may
- * need to poll before answering `status`; that must not look like no daemon.
- *
- * `healthAttempts` (default 1, unchanged for every existing caller) lets a
- * read-only caller that can serve a clearly-flagged cached answer ask for one
- * retry before giving up on the daemon: a poll cycle's own synchronous write
- * (see store.ts's `insertPoll`) can occasionally still run past a single 2s
- * health budget under host load, and a second attempt often lands once it has
- * finished. A write/dispatch caller must keep passing the default: retrying
- * here only ever delays discovering "unresponsive", it never changes a
- * fail-closed answer into anything less strict.
- */
-export async function daemonRequest(path: string, method: string, params: Json = {}, healthTimeoutMs = 2_000, requestTimeoutMs = 30_000, signal?: AbortSignal, healthAttempts = 1): Promise<
-  | { status: "available"; result: unknown }
-  | { status: "absent" }
-  | { status: "unresponsive"; denied?: true }
-> {
-  if (signal?.aborted) return { status: "absent" };
-  // No daemon can listen on an overlong path, so there is nothing to dial:
-  // every caller then takes its usual no-daemon fallback.
-  if (socketPathProblem(path)) return { status: "absent" };
-  // Mutual auth (win32 only) is verified entirely inside rpc() itself now: a
-  // reply -- health included -- whose transcript proof does not check out
-  // comes back as `undefined`, indistinguishable here from no daemon
-  // answering at all. There is nothing left for daemonRequest to double-check.
-  let health: unknown;
-  for (let attempt = 0; attempt < Math.max(1, healthAttempts); attempt += 1) {
-    health = await rpc(path, "health", {}, healthTimeoutMs, Math.min(healthTimeoutMs, RPC_ABSOLUTE_DEADLINE_MS), signal);
-    if (health !== undefined || signal?.aborted) break;
-  }
-  if (signal?.aborted) return { status: "absent" };
-  if (health === undefined) {
-    if (!(await socketExists(path))) return { status: "absent" };
-    return (await connectDenied(path)) ? { status: "unresponsive", denied: true } : { status: "unresponsive" };
-  }
-  const result = await rpc(path, method, params, requestTimeoutMs, Math.min(requestTimeoutMs, RPC_ABSOLUTE_DEADLINE_MS), signal);
-  return result === undefined ? { status: "unresponsive" } : { status: "available", result };
-}
-
-/** What asking the daemon on `path` to shut down produced. "accepted": it is stopping (or already
- * was). "absent": nothing listens there. "unsupported": a daemon from a version without the request
- * answered "Method not found". "refused": it answered with another error (for example a failed proof).
- * "unresponsive": something holds the pipe but did not answer in time. */
-export type ShutdownOutcome = "accepted" | "absent" | "unsupported" | "refused" | "unresponsive";
-
-/** Asks the daemon to stop itself gracefully over its own authenticated pipe or socket (the same
- * proof every mutating request carries). Bounded by short timeouts; never throws. Dials the legacy
- * Windows pipe name too when nothing listens on the current one, as every client does. */
-export async function requestDaemonShutdown(path = socketPath()): Promise<ShutdownOutcome> {
-  try {
-    const reply = await daemonRequest(path, "shutdown", {}, 1_000, 3_000);
-    if (reply.status !== "available") return reply.status;
-    const value = reply.result as { state?: unknown; error?: { code?: unknown; message?: unknown } } | null;
-    if (value && typeof value === "object" && value.error) {
-      if (value.error.code === -32601) return "unsupported";
-      // A daemon that already began a signal-driven stop rejects everything but health with this.
-      return value.error.code === -32000 && value.error.message === "Headroom daemon is stopping" ? "accepted" : "refused";
-    }
-    return value && typeof value === "object" && value.state === "stopping" ? "accepted" : "refused";
-  } catch { return "unresponsive"; }
-}
-
-export async function rpc(path: string, method: string, params: Json = {}, timeoutMs = 2_000, absoluteTimeoutMs = RPC_ABSOLUTE_DEADLINE_MS, signal?: AbortSignal): Promise<unknown | undefined> {
-  const outcome = { missing: false };
-  const value = await rpcAttempt(path, method, params, timeoutMs, absoluteTimeoutMs, signal, outcome);
-  // Only a pipe that does not exist at all (ENOENT) sends the client to the
-  // legacy name: a daemon that is there but slow, refuses, or fails the proof
-  // keeps its answer, so the fallback can never mask a live current daemon.
-  if (value !== undefined || !outcome.missing || signal?.aborted) return value;
-  const legacy = legacyPipeFallback(path);
-  return legacy === undefined ? undefined : rpcAttempt(legacy, method, params, timeoutMs, absoluteTimeoutMs, signal, { missing: false });
-}
-
-async function rpcAttempt(path: string, method: string, params: Json, timeoutMs: number, absoluteTimeoutMs: number, signal: AbortSignal | undefined, outcome: { missing: boolean }): Promise<unknown | undefined> {
-  if (signal?.aborted) return undefined;
-  return new Promise((resolve) => {
-    const socket = createConnection(path);
-    socket.setEncoding("utf8"); socket.setTimeout(timeoutMs);
-    let buffer = "";
-    let totalBytes = 0;
-    let nonce: string | undefined; // the server's per-connection nonce
-    let sentLine: string | undefined; // the exact request-line bytes this connection sent
-    let replyLine: string | undefined; // the exact reply-line bytes received, pending its proof line
-    let replyValue: Json | undefined;
-    const isWin32 = process.platform === "win32";
-    // Generated once per connection and, on the wire, sent with the single
-    // request this connection ever makes (see the loop below): it is the
-    // other half of pipeServerProof, so a captured reply from a different
-    // connection -- a different server_nonce, a different client_nonce --
-    // never verifies here, even for a replayed `health` answer.
-    const clientNonce = isWin32 ? randomBytes(16).toString("hex") : undefined;
-    let token: string | undefined;
-    let finished = false;
-    const onAbort = (): void => done(undefined);
-    // An absolute deadline independent of the inactivity timer above: that
-    // timer resets on every byte received, so a connection that keeps
-    // trickling data -- never enough to go idle, never a complete answer --
-    // would otherwise never time out at all. This fires regardless of
-    // activity.
-    const absoluteDeadline = setTimeout(() => done(undefined), absoluteTimeoutMs);
-    absoluteDeadline.unref?.();
-    const done = (value: unknown | undefined) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(absoluteDeadline);
-      signal?.removeEventListener("abort", onAbort);
-      socket.destroy();
-      resolve(value);
-    };
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) { onAbort(); return; }
-    }
-    const send = (): void => {
-      void (async () => {
-        // The session token is read locally from the 0600 token file and used
-        // only to compute HMAC proofs; the token itself is never written to
-        // the socket.
-        if (isWin32) token = await sessionToken();
-        if (finished) return;
-        const proof = isWin32 && nonce && token && method !== "health" ? pipeAuthProof(token, nonce) : undefined;
-        sentLine = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...(proof ? { _proof: proof } : {}), ...(clientNonce ? { _client_nonce: clientNonce } : {}), _caller: { pid: process.pid, process: process.argv[1] ?? "headroom" } } });
-        socket.write(`${sentLine}\n`);
-      })().catch(() => done(undefined));
-    };
-    // On Windows the server always sends a nonce notification first; wait for
-    // it before sending anything. Elsewhere there is nothing to wait for.
-    socket.once("connect", () => { if (!isWin32) send(); });
-    socket.on("data", (part: string) => {
-      totalBytes += Buffer.byteLength(part, "utf8");
-      // Bounded response: without this, a pipe impostor holding an
-      // unauthenticated connection open could stream data forever and make
-      // this process allocate without bound -- the inactivity timer above
-      // never fires because it keeps resetting on every byte received.
-      if (totalBytes > MAX_RPC_RESPONSE_BYTES) { done(undefined); return; }
-      buffer += part;
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-        if (isWin32 && nonce === undefined) {
-          try {
-            const parsed = JSON.parse(line) as Json;
-            const parsedParams = parsed.params && typeof parsed.params === "object" ? parsed.params as Json : undefined;
-            const candidateNonce = typeof parsedParams?.nonce === "string" ? parsedParams.nonce : undefined;
-            // Exactly 32 lowercase hex characters, matching what a genuine
-            // daemon always generates (randomBytes(16).toString("hex")): a
-            // missing, malformed, or oversized value here is never a nonce
-            // worth computing a proof against.
-            if (parsed.method !== "nonce" || !candidateNonce || !/^[0-9a-f]{32}$/.test(candidateNonce)) { done(undefined); return; }
-            nonce = candidateNonce; send(); continue;
-          } catch { done(undefined); return; }
-        }
-        if (isWin32 && replyLine === undefined) {
-          // Stored verbatim, never re-serialized: the hash this client
-          // verifies below must be exactly what the server hashed on its
-          // side, which is the whole point of the proof traveling on its own
-          // line instead of being folded back into the reply object.
-          replyLine = line;
-          try { replyValue = JSON.parse(line) as Json; } catch { done(undefined); return; }
-          continue;
-        }
-        if (isWin32) {
-          // This line is the transcript-proof frame that follows the reply.
-          try {
-            const proofFrame = JSON.parse(line) as Json;
-            const proofParams = proofFrame.params && typeof proofFrame.params === "object" ? proofFrame.params as Json : undefined;
-            const proof = typeof proofParams?.proof === "string" ? proofParams.proof : "";
-            const requestHash = sentLine ? sha256Hex(sentLine) : "";
-            const replyHash = sha256Hex(replyLine!);
-            // The server's half of mutual auth: now bound to this exact
-            // request and reply, not only the nonce pair, so a relay that
-            // forwarded a genuine handshake but substituted the request it
-            // sent the real daemon, or the reply it hands back here, changes
-            // one of these hashes and never verifies -- treated exactly like
-            // no answer at all, whatever it claims.
-            const expected = token && nonce && clientNonce ? pipeServerProof(token, nonce, clientNonce, requestHash, replyHash) : undefined;
-            if (!expected || !safeTimingEqual(proof, expected)) { done(undefined); return; }
-          } catch { done(undefined); return; }
-          done(replyValue!.error ? replyValue : replyValue!.result);
-          return;
-        }
-        // POSIX: no nonce, no proof -- resolve on the first line, unchanged.
-        try {
-          const reply = JSON.parse(line) as Json;
-          done(reply.error ? reply : reply.result);
-        } catch { done(undefined); }
-        return;
-      }
-    });
-    socket.once("error", (error: NodeJS.ErrnoException) => { if (!finished) outcome.missing = error.code === "ENOENT"; done(undefined); });
-    socket.once("timeout", () => done(undefined));
-  });
 }
