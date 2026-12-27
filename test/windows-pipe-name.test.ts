@@ -8,7 +8,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { daemonRequest, HeadroomDaemon, legacyPipeFallback, legacyWindowsPipeName, socketPath } from "../src/daemon.js";
+import { daemonRequest } from "../src/daemon-client.js";
+import { HeadroomDaemon } from "../src/daemon.js";
+import { legacyPipeFallback, legacyWindowsPipeName, socketPath } from "../src/daemon-socket.js";
 
 const temporary: string[] = [];
 afterEach(async () => {

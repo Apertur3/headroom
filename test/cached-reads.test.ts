@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
-import { socketPath } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { handleMcp } from "../src/mcp.js";
 import { HEARTBEATS_SCHEMA_VERSION } from "../src/migrations.js";
 import { HeadroomStore } from "../src/store.js";

@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { socketPath } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { assertSafeAncestry, canonicalizeHomeForPipe, credentialPath, headroomHome, vendorHome } from "../src/paths.js";
 import { installService, serviceContents, servicePath, uninstallService, windowsTaskXml } from "../src/service.js";
 import { useTemporary } from "./helpers/common.js";

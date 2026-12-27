@@ -8,7 +8,9 @@ import type { ReadStream, WriteStream } from "node:tty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyDashboardRegistry, dashboardCommand, dashboardOptions, dashboardPanelOffset, dashboardRead, decodeDashboardKeys, filterDashboardPrincipals, gatherDashboard, readDashboardGraphs, renderBurndown, renderWeekly, type DashboardModel, ENTER_DASHBOARD, handleDashboardKey, LEAVE_DASHBOARD, renderDashboard, type DashboardIO, canConnect, usableCurrentPoints, defaultFocusedMeterIndex } from "../src/dashboard.js";
 import { burnBuckets, dashboardSnapshot, gatherDashboard as gatherCachedDashboard, readDashboardStore } from "../src/dashboard-data.js";
-import { daemonRequest, HeadroomDaemon, socketPath } from "../src/daemon.js";
+import { daemonRequest } from "../src/daemon-client.js";
+import { HeadroomDaemon } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { defaultPolicy } from "../src/policy.js";
 import { HeadroomStore } from "../src/store.js";
 import { authedHandleLine } from "./helpers/daemon-rpc.js";
@@ -415,7 +417,6 @@ describe("dashboard cached data", () => {
     expect(filterDashboardPrincipals(snapshot, new Set(["account-a", "account-b", "gpu-box"])).observations.map((row) => row.principal_id)).not.toContain("claude2");
   });
   it.skipIf(process.platform === "win32")("bounds a trickling socket response and closes it before fallback", async () => {
-    const { daemonRequest } = await import("../src/daemon.js");
     const root = await mkdtemp(join(tmpdir(), "headroom-dashboard-socket-"));
     const path = join(root, "test.sock"), sockets = new Set<Socket>();
     const server = createServer((socket) => {
@@ -485,14 +486,13 @@ describe("dashboard cached data", () => {
     expect(buckets[1]).toBe(60); expect(buckets[2]).toBeNull(); expect(buckets[3]).toBeNull(); expect(buckets[4]).toBeNull();
   });
   it("reads the store and serves the daemon dashboard without invoking its poller", async () => {
-    const { HeadroomDaemon } = await import("../src/daemon.js");
     const root = await mkdtemp(join(tmpdir(), "headroom-dashboard-"));
     const store = await HeadroomStore.open(root); store.insertAll([row()]);
     expect(readDashboardStore(store, now).observations[0].quantity?.used).toBe(20); store.close();
     const poller = vi.fn(async () => { throw new Error("must not poll"); });
     const daemon = await HeadroomDaemon.create({ home: root, poller });
     try {
-      const internal = daemon as unknown as { accounts: Array<{ name: string }> };
+      const internal = (daemon as unknown as { polling: { accounts: Array<{ name: string }> } }).polling;
       internal.accounts = [{ name: "account-a" }];
       const reply = await authedHandleLine(daemon, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "dashboard", params: {} }));
       expect((reply.result as { observations: Observation[] }).observations[0].quantity?.used).toBe(20); expect(poller).not.toHaveBeenCalled();
@@ -820,7 +820,6 @@ describe("dashboard graphs (synthetic data)", () => {
 
 describe("dashboard graph gathering", () => {
   it.skipIf(process.platform === "win32")("recognizes an older live daemon without requesting status or polling", async () => {
-    const { daemonRequest } = await import("../src/daemon.js");
     const root = await mkdtemp(join(tmpdir(), "headroom-dashboard-old-"));
     const path = join(root, "test.sock"), methods: string[] = [];
     const server = createServer((socket) => {
@@ -867,7 +866,7 @@ describe("dashboard graph gathering", () => {
     } finally { store.close(); await rm(root, { recursive: true, force: true }); }
   });
   it("gathers graphs with the cached socket snapshot and closes the history store", async () => {
-    const daemon = await import("../src/daemon.js"), config = await import("../src/config.js"), registry = await import("../src/registry.js");
+    const daemon = await import("../src/daemon-client.js"), config = await import("../src/config.js"), registry = await import("../src/registry.js");
     const root = await mkdtemp(join(tmpdir(), "headroom-dashboard-gather-")), store = await HeadroomStore.open(root);
     const model = graphModel(); store.insertAll(model.history!["account-a:all"]);
     const request = vi.spyOn(daemon, "daemonRequest").mockResolvedValue({ status: "available", result: { result: model } });
@@ -896,7 +895,7 @@ describe("dashboard graph gathering", () => {
     const store = await HeadroomStore.open(root);
     store.insert(row({ fetched_at: new Date(requestedAt.getTime() - 14 * 60_000).toISOString(), observed_at: new Date(requestedAt.getTime() - 14 * 60_000).toISOString() }));
     store.close();
-    const daemon = await import("../src/daemon.js"), config = await import("../src/config.js");
+    const daemon = await import("../src/daemon-client.js"), config = await import("../src/config.js");
     const request = vi.spyOn(daemon, "daemonRequest").mockResolvedValue({ status: "absent" });
     let releasePolicy: () => void;
     const policyRead = new Promise<void>((resolve) => { releasePolicy = resolve; });

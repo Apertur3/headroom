@@ -12,7 +12,8 @@
  * press; it must never hang or error a user's shell.
  */
 import { COMMAND_HELP, COMMAND_LIST } from "./commands/help.js";
-import { daemonRequest, socketPath } from "./daemon.js";
+import { daemonRequest } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { headroomHome } from "./paths.js";

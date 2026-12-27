@@ -57,7 +57,7 @@ describe("retired Antigravity keepalive settings", () => {
     try {
       try { await daemon.start(); }
       catch (error: unknown) { if ((error as NodeJS.ErrnoException).code === "EPERM") return; throw error; }
-      await (daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> }).poll("antigravity", true);
+      await (daemon as unknown as { polling: { poll(principal: string | undefined, forced: boolean): Promise<unknown> } }).polling.poll("antigravity", true);
       const store = await HeadroomStore.open(root);
       try {
         const rows = store.latestPerWindow("antigravity:gemini");

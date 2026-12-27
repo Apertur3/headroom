@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { daemonRequest, HeadroomDaemon, socketPath } from "../src/daemon.js";
+import { daemonRequest } from "../src/daemon-client.js";
+import { HeadroomDaemon } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 
 const temporary: string[] = [];
 afterEach(async () => {

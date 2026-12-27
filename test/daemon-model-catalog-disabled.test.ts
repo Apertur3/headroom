@@ -29,7 +29,7 @@ describe("daemon model catalog caller", () => {
     mocks.checkModelAvailability.mockResolvedValue(undefined);
     await withHeadroomHome(home, async () => {
       const daemon = await HeadroomDaemon.create({ home, path: join(home, "headroom.sock"), poller: async () => ({ observations: [], failures: [] }) });
-      const internal = daemon as unknown as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
+      const internal = (daemon as unknown as { polling: unknown }).polling as { poll(principal: string | undefined, forced: boolean): Promise<unknown> };
       try {
         await internal.poll(undefined, true);
         expect(mocks.checkModelAvailability).toHaveBeenCalledTimes(1);

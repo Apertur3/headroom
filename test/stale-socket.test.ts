@@ -3,7 +3,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { HeadroomDaemon, daemonRequest } from "../src/daemon.js";
+import { HeadroomDaemon } from "../src/daemon.js";
+import { daemonRequest } from "../src/daemon-client.js";
 import { useTemporary } from "./helpers/common.js";
 
 // Issue #62: after a reboot (or a `kill -9`), the daemon's POSIX socket

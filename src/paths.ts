@@ -149,7 +149,7 @@ export async function assertSafeAncestry(target: string, options: AncestryOption
 
 /**
  * Canonicalizes a Headroom home string the one way every Windows-pipe caller
- * must use before hashing it into a pipe name. `socketPath()` (src/daemon.ts)
+ * must use before hashing it into a pipe name. `socketPath()` (src/daemon-socket.ts)
  * is the only place a home turns into a pipe: the daemon calls it with the
  * home `safeHeadroomDirectory` already resolved and `realpath`'d, while a
  * client calls it with whatever raw `HEADROOM_HOME` (or the untouched

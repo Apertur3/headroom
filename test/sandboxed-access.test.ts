@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accessDenied, headroomAccessDenied } from "../src/access.js";
 import { runCli } from "../src/cli.js";
-import { socketPath } from "../src/daemon.js";
+import { socketPath } from "../src/daemon-socket.js";
 import { handleMcp } from "../src/mcp.js";
 import { HeadroomStore } from "../src/store.js";
 import { useTemporary, withHeadroomHome } from "./helpers/common.js";

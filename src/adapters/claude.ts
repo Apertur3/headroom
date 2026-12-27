@@ -265,7 +265,7 @@ async function claudeProbe(configDir: string, pinnedPath?: string): Promise<stri
     if (stderr.includes("HEADROOM_PROBE_TIMEOUT") || (error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new ClaudeProbeError("timeout", "Keychain access timed out");
     if (stderr.includes("HEADROOM_PROBE_EXPIRED")) throw new ClaudeProbeError("missing", `token expired; ${claudeCommandForDirectory(configDir)}`);
     // Parenthesized status code, matching ProviderHTTPError's own format:
-    // collector.ts's and daemon.ts's shared backoff detection looks for this
+    // collector.ts's and daemon-polling.ts's shared backoff detection looks for this
     // exact shape, so a probe-side 403/429 backs off the same way a direct
     // fetch's would, instead of being silently discarded. The wording itself
     // is the same actionable "rejected the token" fix observeClaude() uses

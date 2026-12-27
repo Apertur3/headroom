@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkedSocketPath, socketPath } from "../src/daemon.js";
+import { checkedSocketPath, socketPath } from "../src/daemon-socket.js";
 
 describe("socketPath", () => {
   it("puts the POSIX socket inside the Headroom home", () => {

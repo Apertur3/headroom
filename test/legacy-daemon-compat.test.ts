@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import * as daemonModule from "../src/daemon.js";
+import * as daemonModule from "../src/daemon-client.js";
 import { normalizeDaemonTimer } from "../src/json-contract.js";
 import { handleMcp } from "../src/mcp.js";
 import { useTemporary } from "./helpers/common.js";

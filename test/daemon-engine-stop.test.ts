@@ -96,7 +96,7 @@ describe.skipIf(process.platform === "win32")("daemon stop and engine process gr
     try {
       if (!await startDaemon(daemon)) return;
       await writeFile(join(root, "accounts.toml"), accountsToml(engine), { mode: 0o600 });
-      const polling = (daemon as unknown as Internal).poll(undefined, true).catch(() => undefined);
+      const polling = (daemon as unknown as { polling: Internal }).polling.poll(undefined, true).catch(() => undefined);
       track(Number(await waitForFile(grandchildPidFile)), root);
       enginePid = track(Number(await waitForFile(enginePidFile)), root) as number;
       stopped = true; await daemon.stop();

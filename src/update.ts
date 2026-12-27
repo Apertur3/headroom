@@ -8,7 +8,8 @@ import { headroomHome } from "./paths.js";
 import type { Policy } from "./policy.js";
 import { outboundFetch, readBoundedRegularFile, redact, safeError, safeOutputDirectory, writeFileAtomic } from "./security.js";
 import { restartWindowsDaemon, servicePath, type ServiceRunner } from "./service.js";
-import type { ShutdownOutcome } from "./daemon.js";
+import { daemonRequest, requestDaemonShutdown, type ShutdownOutcome } from "./daemon-client.js";
+import { socketPath } from "./daemon-socket.js";
 import { DAEMON_STOP_WAIT_MS } from "./daemon-stop.js";
 import { isYes } from "./setup.js";
 import { HeadroomStore } from "./store.js";
@@ -216,13 +217,12 @@ async function restartServiceIfPresent(platform: NodeJS.Platform, userHome: stri
     // the daemon to shut down over its pipe, wait, end the task as a backup, then /Run and confirm.
     // Every command uses a fixed argument vector.
     const home = env.HEADROOM_HOME;
-    const daemon = await import("./daemon.js");
-    const path = daemon.socketPath(home);
-    const probe = windows.probeDaemon ?? (async () => (await daemon.daemonRequest(path, "health", {}, 500, 500)).status === "available");
+    const path = socketPath(home);
+    const probe = windows.probeDaemon ?? (async () => (await daemonRequest(path, "health", {}, 500, 500)).status === "available");
     const runner: ServiceRunner = async (command, args) => { const result = await runCommand(command, args, spawnFn); return { code: result.code, output: `${result.stdout}${result.stderr}`.trim() }; };
     const restart = await restartWindowsDaemon({
       runner, probe, confirm: probe,
-      requestShutdown: windows.requestShutdown ?? (() => daemon.requestDaemonShutdown(path)),
+      requestShutdown: windows.requestShutdown ?? (() => requestDaemonShutdown(path)),
       sleep: windows.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
       stopWaitMs: windows.stopWaitMs ?? DAEMON_STOP_WAIT_MS,
       waitMs: windows.waitMs ?? 10_000,
