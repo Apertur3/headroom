@@ -21,7 +21,7 @@ and never present anywhere else in the payload:
 | `contract` | string | The contract version, currently `"1.0"`. Constant across every enveloped output in one Headroom version; see the compatibility promise below for when it changes. |
 | `generated_at` | string (ISO 8601) | When this response was assembled, not when the underlying reading was taken -- an observation's own `fetched_at`/`observed_at` is the thing to compare against a poll interval. |
 
-The envelope is added once, at the single point in `src/cli.ts` (per command)
+The envelope is added once, at the single point in `src/commands/` (per command)
 or `src/mcp.ts` (one shared point for every tool) that assembles the final
 JSON, after every existing field -- so a payload field that happened to be
 named `contract` or `generated_at` could never shadow the real ones, though no
@@ -786,7 +786,7 @@ rows instead, wrapped the same way direct is (`source: "cache"`, plus
 contract's envelope only ever applies to an object, so it stacks differently
 depending on the command:
 
-- **CLI** `status` and `lease list` always end up enveloped: `src/cli.ts`
+- **CLI** `status` and `lease list` always end up enveloped: `src/commands/`
   reshapes both into an object (`{ observations, leases }` /
   `{ leases }`) before deciding daemon vs direct, so the envelope always
   applies regardless of which one answered.

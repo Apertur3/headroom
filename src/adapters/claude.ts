@@ -287,7 +287,7 @@ async function claudeProbe(configDir: string, pinnedPath?: string): Promise<stri
  * which the Keychain item's own access list admits, so this is purely a
  * readability check.
  *
- * Returns the exact probe path the check ran under, so the caller (cli.ts's
+ * Returns the exact probe path the check ran under, so the caller (commands/keychain.ts's
  * `keychain grant`) can pin it -- see store.ts's setProbePath() -- the first
  * time a check ever succeeds for this Headroom home. undefined only if
  * somehow no probe resolved at all despite claudeProbe() not throwing, which

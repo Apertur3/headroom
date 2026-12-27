@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { promisify } from "node:util";
-import { isAccountsMissingError } from "./cli.js";
+import { isAccountsMissingError } from "./commands/shared.js";
 import { hookState, uninstallHook } from "./agent-hook.js";
 import { claudeConfigJsonPath, mcpRegistrationFor } from "./doctor.js";
 import { launchEnvironment } from "./orchestrator-reads.js";

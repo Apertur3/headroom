@@ -96,7 +96,7 @@ describe("claude credential file without a login (issue seen on a fresh Windows 
 
 describe("keychain grant off macOS", () => {
   it("says there is nothing to grant instead of asking for a probe build", async () => {
-    const { keychain } = await import("../src/cli.js");
+    const { keychain } = await import("../src/commands/keychain.js");
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {

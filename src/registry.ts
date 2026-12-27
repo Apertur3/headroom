@@ -73,7 +73,7 @@ export async function discoverAccounts(home = homedir(), environment = process.e
 export async function writeDiscoveredAccounts(accounts: Account[]): Promise<void> {
   const home = headroomHome();
   await fs.mkdir(home, { recursive: true, mode: 0o700 });
-  // Same trust boundary as policy.toml's own editor (cli.ts's policySet*):
+  // Same trust boundary as policy.toml's own editor (commands/policy.ts's policySet*):
   // refuse a home directory reached through an unsafe (foreign-owned, or
   // writable-without-sticky-bit) ancestor before ever touching the file that
   // names every principal's credential location.

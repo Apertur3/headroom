@@ -332,7 +332,7 @@ export const LEASE_WINDOW_SPEND_SCHEMA_VERSION = ADD_LEASE_WINDOW_SPEND.version;
  * exist (ADD_HEARTBEATS_AND_TIMERS, above). `HeadroomStore.open()` always
  * migrates up to CURRENT_SCHEMA_VERSION before returning, so this only
  * matters for `openReadOnly()`'s non-migrating connection (the cached-status
- * path in mcp.ts/cli.ts): a database written by a pre-0.2.0 daemon and never
+ * path in mcp.ts and commands/): a database written by a pre-0.2.0 daemon and never
  * since opened for a write is still on an older `PRAGMA user_version`, and
  * querying either table on that connection would fail with "no such table"
  * rather than the empty-list-shaped "no heartbeats/timers registered" a

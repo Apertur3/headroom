@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { COMMAND_HELP, COMMAND_LIST, helpText, isAccountsMissingError, main, noKeychainItemMessage } from "../src/cli.js";
+import { COMMAND_HELP, COMMAND_LIST, helpText } from "../src/commands/help.js";
+import { isAccountsMissingError } from "../src/commands/shared.js";
+import { main } from "../src/cli.js";
+import { noKeychainItemMessage } from "../src/commands/keychain.js";
 import { accountsPath } from "../src/registry.js";
 import { useTemporary, withEnv } from "./helpers/common.js";
 

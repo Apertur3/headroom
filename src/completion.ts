@@ -1,7 +1,7 @@
 /**
  * `headroom completion <bash|zsh|fish|pwsh>`: prints a completion script for
  * the given shell, generated from the same COMMAND_LIST / COMMAND_HELP table
- * `--help` already reads (see cli.ts) -- a new command or flag only has to
+ * `--help` already reads (see commands/help.ts) -- a new command or flag only has to
  * be added once, in that table, to show up here too.
  *
  * Two hidden helpers back the dynamic parts of the bash and zsh scripts:
@@ -11,7 +11,7 @@
  * prints nothing and still exits 0. A completion script runs on every Tab
  * press; it must never hang or error a user's shell.
  */
-import { COMMAND_HELP, COMMAND_LIST } from "./cli.js";
+import { COMMAND_HELP, COMMAND_LIST } from "./commands/help.js";
 import { daemonRequest, socketPath } from "./daemon.js";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
@@ -56,12 +56,12 @@ const EXTRA_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   usage: ["import", "import-status"],
 };
 
-/** Built fresh from cli.ts's own COMMAND_LIST/COMMAND_HELP on every call:
+/** Built fresh from commands/help.ts's own COMMAND_LIST/COMMAND_HELP on every call:
  * every top-level command, its known subcommands, and the full set of flags
  * its usage text mentions (its own COMMAND_HELP entry if it has one; the
  * --help summary line otherwise, e.g. `status`, which has no usage string of
  * its own). Nothing here is a second copy of the command table -- it is
- * parsed out of the one cli.ts already maintains. */
+ * parsed out of the one commands/help.ts already maintains. */
 export function commandSpecs(): CommandSpec[] {
   const byName = new Map<string, { name: string; subcommands: string[] }>();
   for (const [rawName] of COMMAND_LIST) {
@@ -77,7 +77,7 @@ export function commandSpecs(): CommandSpec[] {
   }
   // "completion" itself: its only "subcommand" is the shell name, a value
   // this file already owns the list of (SHELLS), not a second copy of
-  // anything cli.ts maintains.
+  // anything commands/help.ts maintains.
   const completionEntry = byName.get("completion");
   if (completionEntry) completionEntry.subcommands = [...SHELLS];
   const summaries = new Map(COMMAND_LIST.map(([rawName, summary]) => [rawName.split(/\s+/)[0], summary]));

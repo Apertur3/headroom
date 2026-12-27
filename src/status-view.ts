@@ -29,7 +29,7 @@ import type { PlanDowngrade } from "./store.js";
 import type { Lease, Observation, PaceState } from "./types.js";
 
 // ---------------------------------------------------------------------------
-// Shared formatting helpers (used by both forms, and by cli.ts elsewhere)
+// Shared formatting helpers (used by both forms, and by the commands elsewhere)
 // ---------------------------------------------------------------------------
 
 export function formatReset(value: string | null | undefined, now = new Date()): string {
@@ -691,7 +691,7 @@ function groupedLines(input: StatusViewInput, options: StatusViewOptions): strin
   return [...body, ...(body.length ? [""] : []), ...wrap(footer(blocks, disabled.length, options.direct, input.observations, now), options.width, 0)];
 }
 
-/** The entry point cli.ts calls: one array of ready-to-print lines, in
+/** The entry point commands/status.ts calls: one array of ready-to-print lines, in
  * whichever form the options selected. */
 export function renderStatus(input: StatusViewInput, options: StatusViewOptions): string[] {
   const disabled = [...new Set(input.disabled_principals ?? [])].sort();

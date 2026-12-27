@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { observeLocal, slotUse, vllmQueue } from "../src/engine/local.js";
-import { formatMeters } from "../src/cli.js";
+import { formatMeters } from "../src/status-view.js";
 import { canRoute, defaultPolicy, paceDecision } from "../src/policy.js";
 import { parseRouting } from "../src/config.js";
 import type { LocalAccount, Observation } from "../src/types.js";

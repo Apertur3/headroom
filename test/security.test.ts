@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { adaptCodexPayload } from "../src/engine/codexbar/adapt.js";
-import { inboxLines } from "../src/cli.js";
+import { inboxLines } from "../src/commands/inbox.js";
 import { applyProxyPolicy, clean, outboundFetch, redact } from "../src/security.js";
 
 const execFileAsync = promisify(execFile);
