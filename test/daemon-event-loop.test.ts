@@ -87,9 +87,12 @@ describe("store.insertPoll event-loop cost (the poll-cycle stall)", () => {
       const samples: number[] = [];
       for (let round = 0; round < 5; round += 1) {
         const observations = manyFreshObservations(2_000, new Date(Date.now() + (round + 1) * 60_000), "poll");
-        const start = Date.now();
+        // Processor time, not the clock: insertPoll is synchronous, and on a busy
+        // machine the clock mostly counts other programs' turns.
+        const start = process.cpuUsage();
         const stored = store.insertPoll(observations);
-        samples.push(Date.now() - start);
+        const { user, system } = process.cpuUsage(start);
+        samples.push((user + system) / 1000);
         expect(stored).toHaveLength(2_000);
       }
       samples.sort((x, y) => x - y);

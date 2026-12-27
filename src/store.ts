@@ -251,6 +251,10 @@ export class HeadroomStore {
     // migrations.ts. This is separate from the string-keyed data repairs
     // below, which predate schema versioning and stay exactly as they were.
     await runMigrations(this.db, (fromVersion) => this.backupBeforeMigration(fromVersion));
+    // Every saved reading and every pace figure looks events up by meter and
+    // kind. Not a numbered migration: an older Headroom works fine beside an
+    // extra index, but refuses a database with a higher schema version.
+    this.db.exec("CREATE INDEX IF NOT EXISTS events_meter_kind ON events(meter_id, kind, created_at)");
     this.removeFalseResetSeenEvents();
     await this.backfillResetEvents(home);
     await this.collapseDuplicateSourceFailedEvents(home);

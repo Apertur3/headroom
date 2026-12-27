@@ -211,4 +211,20 @@ describe("schema migrations", () => {
     expect(backedUpFrom).toEqual([1, 2]);
     raw.close();
   });
+
+  it("adds the events index to an existing database without raising its version, and the lookups use it", async () => {
+    const home = await tempHome("headroom-events-index-");
+    (await HeadroomStore.open(home)).close();
+    const path = join(home, "headroom.db");
+    const before = new RawDatabase(path);
+    before.exec("DROP INDEX events_meter_kind");
+    before.close();
+    (await HeadroomStore.open(home)).close();
+    const raw = new RawDatabase(path);
+    try {
+      expect(schemaVersion(raw as unknown as MigrationDatabase)).toBe(CURRENT_SCHEMA_VERSION);
+      const plan = raw.prepare("EXPLAIN QUERY PLAN SELECT * FROM events WHERE kind = 'reset_seen' AND meter_id = ? ORDER BY created_at DESC LIMIT 1").all("m");
+      expect(plan.map((row) => String(row.detail)).join()).toContain("USING INDEX events_meter_kind");
+    } finally { raw.close(); }
+  });
 });
