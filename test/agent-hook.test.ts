@@ -84,7 +84,7 @@ describe.skipIf(process.platform === "win32")("headroom hook install / uninstall
   });
 
   it("refuses to touch a settings file that does not parse", async () => {
-    const { user, home, options, logs } = await sandbox();
+    const { user, options, logs } = await sandbox();
     const broken = "{ \"model\": \"opus\", // a comment\n}\n";
     await writeFile(join(user, ".claude", "settings.json"), broken);
     expect(await installHook(options)).toBe(1);

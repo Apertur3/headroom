@@ -142,6 +142,14 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an ag
     expect(reply.result?.structuredContent).toMatchObject({ allowed: true });
   });
 
+  it("answers a plain can, which books nothing", async () => {
+    const root = await home();
+    await writeFile(join(root, "routing.toml"), '[consumes]\nbuild = ["codex-main:main"]\n', { mode: 0o600 });
+    const result = await denied(root, () => cli(root, ["can", "build", "--owner", "tester"]));
+    expect(result.stderr).not.toContain("headroom error");
+    expect(result.code).toBe(0);
+  });
+
   it("reports the missing booking in --json too", async () => {
     const root = await home();
     const result = await denied(root, () => cli(root, [...RUN, "--json", ...job("")]));

@@ -15,7 +15,7 @@ import { observeGrok } from "./adapters/grok.js";
 import { observeKimi } from "./adapters/kimi.js";
 import { observeLocal } from "./engine/local.js";
 import { readAccounts } from "./registry.js";
-import { redact, safeError } from "./security.js";
+import { safeError } from "./security.js";
 import { isAccountEnabled, isLocalAccount, type Observation, type ProviderAccount } from "./types.js";
 
 export interface PollResult {

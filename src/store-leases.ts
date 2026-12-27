@@ -203,20 +203,6 @@ export class LeaseStore {
     return this.selectLeases(meterId, activeOnly, now);
   }
 
-  /**
-   * The same lease view as `leases()`, without its `expireLeases()` write.
-   * For a read-only connection (the cached-fallback path in cli.ts/mcp.ts,
-   * opened with `openReadOnly()`) that must never write: a lease past its
-   * expiry but not yet marked ended is simply excluded by the same
-   * `activeOnly` filter `leases()` applies right after expiring it, so the
-   * two agree on which leases are usable for a decision -- only the
-   * `ended_at`/`lease_ended` bookkeeping itself is deferred to the next
-   * writable open, exactly like any other write a read-only caller defers.
-   */
-  leasesReadOnly(meterId?: string, activeOnly = false, now = new Date()): Lease[] {
-    return this.selectLeases(meterId, activeOnly, now);
-  }
-
   private selectLeases(meterId: string | undefined, activeOnly: boolean, now: Date): Lease[] {
     const filter = [meterId ? "l.meter_id = ?" : "", activeOnly ? "l.ended_at IS NULL AND l.expires_at > ?" : ""].filter(Boolean).join(" AND ");
     const params = [...(meterId ? [meterId] : []), ...(activeOnly ? [now.toISOString()] : [])];

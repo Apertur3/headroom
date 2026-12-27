@@ -7,7 +7,7 @@
  * History rows without a payload of their own (09-12 packaging, 09-23 orphan
  * agy, 09-27 leaked PTYs) are process and packaging faults, not lane states.
  */
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

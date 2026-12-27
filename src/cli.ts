@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { describeError, openStoreForDecision, UNBOOKED_NOTICE } from "./access.js";
+import { decideCan, localCapacityMeters } from "./can-decision.js";
 import { GEMINI_RETIRED_REASON } from "./adapters/gemini.js";
 import { readPolicy, readRouting, seedExampleConfig } from "./config.js";
 import { existsSync, realpathSync } from "node:fs";
@@ -30,10 +31,9 @@ import { runSetup } from "./setup.js";
 import { LINE_USAGE, lineCommand } from "./agent-line.js";
 import { HOOK_USAGE, hookCommandMain } from "./agent-hook.js";
 import { runUninstall } from "./uninstall.js";
-import { canRouteWithLeases, parsePolicy, reserveEntryExpired, reserveFor, reserveOnCan, unknownMeterPrincipals, type CanDecision, type ReserveEntry } from "./policy.js";
+import { parsePolicy, reserveEntryExpired, reserveFor, reserveOnCan, unknownMeterPrincipals, type CanDecision, type ReserveEntry } from "./policy.js";
 import { clearReserveEntry, parseUntil, setFreezeReservePct, upsertReserveEntry } from "./policy-configure.js";
 import { checkHostHealth, hostGuardRefusal, hostGuardWarning, readHostGuardPolicy, type HostHealth } from "./host-health.js";
-import { withPaceInfo } from "./pace.js";
 import { disabledPrincipalNames, readCurrentReadings, storedReadingPrincipals } from "./current-readings.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
 import { learnedCostText, buildCostEstimate, type CostEstimate, type LearnedCost } from "./cost.js";
@@ -137,6 +137,10 @@ async function can(argv: string[]): Promise<number> {
   }
 
   const daemonParams = { action_class: action, allow_unknown: argv.includes("--allow-unknown"), owner };
+  const canPolicy = await readPolicy();
+  const localMeters = localCapacityMeters(accounts);
+  const canRequest = { meters, localMeters, localPreference: routing.local_preference, allowUnknown: argv.includes("--allow-unknown"), owner };
+  const leaseMeters = (candidate: CanDecision): string[] => localMeters.includes(candidate.meter) ? [candidate.meter] : meters;
   // `--lease` is a dispatch path (it can reserve capacity) and must stay
   // fail-closed exactly as before: only a plain advisory `can` (no --lease)
   // is eligible for the read-only cached fallback below.
@@ -153,42 +157,18 @@ async function can(argv: string[]): Promise<number> {
       servedFromCache = true;
       cacheReadNotice();
       const readStore = await HeadroomStore.openReadOnly();
-      try {
-        const policy = await readPolicy();
-        const localAccounts = accounts.filter(isLocalAccount).filter(isAccountEnabled);
-        const localMeters = localAccounts.map((account) => `${account.name}:capacity`);
-        const allMeters = [...new Set([...meters, ...localMeters])];
-        const now = new Date();
-        const blocked = meters.map((item) => readStore.dispatchBlockForMeterReadOnly(item, now) ?? readStore.dispatchBlockForPrincipal(item.split(":")[0])).find(Boolean);
-        if (blocked) decision = { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-        else {
-          const rows = new Map(allMeters.map((meter) => [meter, readStore.latestPerWindow(meter)]));
-          const burn = readStore.burnRateFor([...rows.values()].flat(), now);
-          const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-          decision = canRouteWithLeases(meters, localMeters, enriched, routing.local_preference, policy, argv.includes("--allow-unknown"), readStore.leasesReadOnly(undefined, true, now), owner, now);
-        }
-      } finally { readStore.close(); }
+      try { decision = decideCan(readStore, { ...canRequest, policy: canPolicy, now: new Date() }); }
+      finally { readStore.close(); }
     }
   }
   if (decision === undefined) {
     directReadNotice();
-    const [policy, directStore] = await Promise.all([readPolicy(), HeadroomStore.open()]);
+    const { store: directStore, writable } = await openStoreForDecision();
     try {
-      const localAccounts = accounts.filter(isLocalAccount).filter(isAccountEnabled);
       // With no daemon, `can` is also a direct read: refresh local state rather
       // than deciding a routing preference from an old queue-depth sample.
-      directStore.insertAll(await Promise.all(localAccounts.map(observeLocal)));
-      const localMeters = localAccounts.map((account) => `${account.name}:capacity`);
-      const allMeters = [...new Set([...meters, ...localMeters])];
-      const now = new Date();
-      const blocked = meters.map((item) => directStore.dispatchBlockForMeter(item, now) ?? directStore.dispatchBlockForPrincipal(item.split(":")[0])).find(Boolean);
-      if (blocked) decision = { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-      else {
-      const rows = new Map(allMeters.map((meter) => [meter, directStore.latestPerWindow(meter)]));
-      const burn = directStore.burnRateFor([...rows.values()].flat(), now);
-      const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-      decision = canRouteWithLeases(meters, localMeters, enriched, routing.local_preference, policy, argv.includes("--allow-unknown"), directStore.leases(undefined, true), owner, now);
-      }
+      if (writable) directStore.insertAll(await Promise.all(accounts.filter(isLocalAccount).filter(isAccountEnabled).map(observeLocal)));
+      decision = decideCan(directStore, { ...canRequest, policy: canPolicy, now: new Date() });
       directStore.audit("cli", "can", action, decision.allowed ? "yes" : "no");
     } finally { directStore.close(); }
   }
@@ -198,8 +178,7 @@ async function can(argv: string[]): Promise<number> {
   // on-disk store the daemon also writes to, not a vendor call, so it never
   // needs a daemon round trip of its own (see store.ts's WAL comment on
   // safe concurrent direct reads).
-  const canPolicy = await readPolicy();
-  const store = await HeadroomStore.open();
+  const store = leaseFlag ? await HeadroomStore.open() : (await openStoreForDecision(servedFromCache)).store;
   let cost: CostEstimate;
   let leasedId: string | undefined;
   try {
@@ -213,21 +192,9 @@ async function can(argv: string[]): Promise<number> {
       // now; only this recomputation decides whether a lease is created.
       const admissionNow = new Date();
       const admitted = store.admitAndStartLeases(() => {
-        const localAccounts = accounts.filter(isLocalAccount).filter(isAccountEnabled);
-        const localMeters = localAccounts.map((account) => `${account.name}:capacity`);
-        const allMeters = [...new Set([...meters, ...localMeters])];
-        const rows = new Map(allMeters.map((meter) => [meter, store.latestPerWindow(meter)]));
-        const burn = store.burnRateFor([...rows.values()].flat(), admissionNow);
-        const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, admissionNow)]));
-        const blocked = meters.map((meter) => store.dispatchBlockForMeter(meter, admissionNow) ?? store.dispatchBlockForPrincipal(meter.split(":")[0])).find(Boolean);
-        const raw = blocked
-          ? { allowed: false, meter: meters[0], state: "FREEZE" as const, reason: blocked, meters: [{ meter: meters[0], state: "FREEZE" as const, reason: blocked }] }
-          : canRouteWithLeases(meters, localMeters, enriched, routing.local_preference, canPolicy, argv.includes("--allow-unknown"), store.leases(undefined, true, admissionNow), owner, admissionNow, true);
-        return admitCanCost(store, raw, localMeters.includes(raw.meter) ? [raw.meter] : meters, canPolicy, cost.expected_percent, admissionNow);
-      }, owner, (admittedDecision) => {
-        const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
-        return localMeters.includes(admittedDecision.meter) ? [admittedDecision.meter] : meters;
-      }, cost.expected_percent, ttl(option(argv, "--ttl")), `can:${action}`, admissionNow, action);
+        const raw = decideCan(store, { ...canRequest, policy: canPolicy, now: admissionNow, includeOwnerReservations: true });
+        return admitCanCost(store, raw, leaseMeters(raw), canPolicy, cost.expected_percent, admissionNow);
+      }, owner, leaseMeters, cost.expected_percent, ttl(option(argv, "--ttl")), `can:${action}`, admissionNow, action);
       decision = admitted.decision;
       leasedId = admitted.leases[0]?.id;
       if (admitted.leases.length) store.audit("cli", "lease_start", `${owner}:${admitted.leases.map((lease) => lease.meter_id).join(",")}`, "ok");
@@ -1157,7 +1124,7 @@ export async function observe(argv: string[]): Promise<number> {
       failures = [];
       resetSeen = store.resetSeenFor(observations);
       freeResetUsed = store.freeResetUsedFor(observations);
-      leases = store.leasesReadOnly(undefined, true, now);
+      leases = store.leases(undefined, true, now);
       planDowngraded = store.planDowngrades(storedReadingPrincipals(store, { accounts: configuredAccounts, onlyConfigured: true, principal }));
     } finally { store.close(); }
   } else {
