@@ -154,7 +154,6 @@ type VendorWindowTransition =
   | { kind: "accepted"; suspect: VendorWindowSuspect }
   | { kind: "flip"; suspect: VendorWindowSuspect };
 
-function number(value: unknown): number | null { return typeof value === "number" ? value : value === null ? null : Number(value); }
 function string(value: unknown): string | null { return typeof value === "string" ? value : null; }
 
 export async function safeHeadroomDirectory(home = headroomHome()): Promise<string> {
@@ -870,33 +869,16 @@ export class HeadroomStore {
   }
 
   dispatchBlockForMeter(meterId: string, now = new Date()): string | undefined {
-    if (this.readOnly) return this.dispatchBlockForMeterReadOnly(meterId, now);
     const state = this.exhaustedState(meterId);
     if (!state) return this.daemonState(`exhausted:${meterId}`) ? "vendor reports the limit reached" : undefined;
     if (state.active === false) return undefined;
     const until = state.until ? Date.parse(state.until) : Number.NaN;
     if (Number.isFinite(until) && until <= now.getTime()) {
+      if (this.readOnly) return undefined; // Clearing the marker waits for the next writable open.
       this.ignoreExhaustedRows(meterId, state.report_id);
       this.setDaemonState(`exhausted:${meterId}`, JSON.stringify({ ...state, active: false, expired_at: now.toISOString() }));
       return undefined;
     }
-    return `vendor reports the limit reached${state.until ? `; resets ${state.until}` : ""}`;
-  }
-
-  /**
-   * Same verdict as `dispatchBlockForMeter`, without its self-heal writes
-   * (`ignoreExhaustedRows`/`setDaemonState` once an exhausted report's own
-   * `until` has passed) -- for a read-only connection. An expired-but-not-
-   * yet-cleared report still reads as unblocked here, exactly like
-   * `dispatchBlockForMeter` would return; only clearing the marker itself is
-   * deferred to the next writable open.
-   */
-  dispatchBlockForMeterReadOnly(meterId: string, now = new Date()): string | undefined {
-    const state = this.exhaustedState(meterId);
-    if (!state) return this.daemonState(`exhausted:${meterId}`) ? "vendor reports the limit reached" : undefined;
-    if (state.active === false) return undefined;
-    const until = state.until ? Date.parse(state.until) : Number.NaN;
-    if (Number.isFinite(until) && until <= now.getTime()) return undefined;
     return `vendor reports the limit reached${state.until ? `; resets ${state.until}` : ""}`;
   }
 
@@ -2197,7 +2179,6 @@ export class HeadroomStore {
 
   endLease(id: string, owner: string, force = false, now = new Date()): Lease { return this.leaseStore.endLease(id, owner, force, now); }
   leases(meterId?: string, activeOnly = false, now = new Date()): Lease[] { return this.leaseStore.leases(meterId, activeOnly, now); }
-  leasesReadOnly(meterId?: string, activeOnly = false, now = new Date()): Lease[] { return this.leaseStore.leasesReadOnly(meterId, activeOnly, now); }
 
   /* -----------------------------------------------------------------------
    * Orchestrator heartbeats and named wake-ups (timers). See migrations.ts's
@@ -2552,7 +2533,7 @@ export class HeadroomStore {
    * `timer_set` or `heartbeat_beat` racing in right after this read must
    * still be picked up promptly.
    */
-  nextMaintenanceDeadline(now = new Date()): Date | undefined {
+  nextMaintenanceDeadline(): Date | undefined {
     const soonestTimer = this.db.prepare("SELECT at FROM timers WHERE fired_at IS NULL AND cleared_at IS NULL AND failed_at IS NULL ORDER BY at ASC LIMIT 1").get() as { at: string } | undefined;
     let earliest = soonestTimer ? Date.parse(soonestTimer.at) : undefined;
     for (const row of this.db.prepare("SELECT interval_ms, last_beat_at FROM heartbeats WHERE lapsed_since IS NULL").all() as { interval_ms: number; last_beat_at: string }[]) {

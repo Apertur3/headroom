@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { decideCan, localCapacityMeters } from "./can-decision.js";
 import { openStoreForDecision, unresponsiveMessage, WRITE_HEALTH_TIMEOUT_MS } from "./access.js";
 import { claudeGrantGate, syncClaudeProbeState } from "./adapters/claude.js";
 import { daemonRequest, socketPath } from "./daemon.js";
@@ -6,8 +7,7 @@ import { pollAccounts, PROTECTED_STATUS_PATTERN } from "./collector.js";
 import { disabledPrincipalNames, readCurrentReadings } from "./current-readings.js";
 import { readPolicy, readRouting } from "./config.js";
 import { observeLocal } from "./engine/local.js";
-import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision } from "./policy.js";
-import { withPaceInfo } from "./pace.js";
+import { unknownMeterPrincipals, type CanDecision } from "./policy.js";
 import { normalizeUnmarkedDaemonStatus } from "./status-normalization.js";
 import { buildCostEstimate } from "./cost.js";
 import { parseGateNeed, type GateNeed } from "./pacing.js";
@@ -289,7 +289,7 @@ async function directCan(action: string, allowUnknown: boolean, owner: string | 
     store.insertAll(await Promise.all(localAccounts.map(observeLocal)));
     const localMeters = localAccounts.map((account) => `${account.name}:capacity`);
     const now = new Date();
-    const decide = (includeOwnerReservations = false): CanDecision => directCanDecision(store, meters, localMeters, routing.local_preference, policy, allowUnknown, owner, now, includeOwnerReservations);
+    const decide = (includeOwnerReservations = false): CanDecision => decideCan(store, { meters, localMeters, localPreference: routing.local_preference, policy, allowUnknown, owner, now, includeOwnerReservations });
     const raw = decide();
     const learned = store.learnedCost(action)[0];
     const expected = buildCostEstimate(action, expectOverride, learned, null).expected_percent;
@@ -322,18 +322,6 @@ async function directCan(action: string, allowUnknown: boolean, owner: string | 
   } finally { store.close(); }
 }
 
-/** The direct counterpart of HeadroomDaemon#canDecision. It stays synchronous
- * because it is also evaluated inside admitAndStartLeases' write lock. */
-function directCanDecision(store: HeadroomStore, meters: string[], localMeters: string[], localPreference: "fallback" | "prefer" | "never", policy: Awaited<ReturnType<typeof readPolicy>>, allowUnknown: boolean, owner: string, now: Date, includeOwnerReservations = false): CanDecision {
-  const blocked = meters.map((meter) => store.dispatchBlockForMeter(meter, now) ?? store.dispatchBlockForPrincipal(meter.split(":")[0])).find(Boolean);
-  if (blocked) return { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-  const allMeters = [...new Set([...meters, ...localMeters])];
-  const rows = new Map(allMeters.map((meter) => [meter, store.latestPerWindow(meter)]));
-  const burn = store.burnRateFor([...rows.values()].flat(), now);
-  const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-  return canRouteWithLeases(meters, localMeters, enriched, localPreference, policy, allowUnknown, store.leases(undefined, true, now), owner, now, includeOwnerReservations);
-}
-
 function remainingForDecision(store: HeadroomStore, decision: CanDecision): number | null {
   const deciding = pickDecidingObservation(store.latestPerWindow(decision.meter));
   return deciding?.quantity?.unit === "percent" ? deciding.quantity.remaining ?? (deciding.quantity.limit !== null ? deciding.quantity.limit - deciding.quantity.used : null) : null;
@@ -347,21 +335,6 @@ function canResult(store: HeadroomStore, action: string, expectOverride: number 
   const cost = buildCostEstimate(action, expectOverride, learned, useLearnedCost ? remainingForDecision(store, decision) : null);
   if (useLearnedCost && requestedCost?.expected_percent !== undefined && cost.expected_percent !== requestedCost.expected_percent) cost.expected_percent = requestedCost.expected_percent;
   return { decision, cost, leased_id: leases[0]?.id ?? null };
-}
-
-/** The read-only counterpart of `directCanDecision`: `dispatchBlockForMeter`
- * and `leases()` each self-heal with a write (clearing an expired exhausted
- * report, marking an expired lease ended) that a read-only connection cannot
- * make. `dispatchBlockForMeterReadOnly`/`leasesReadOnly` return the same
- * verdict without it -- see their own doc comments in store.ts. */
-function directCanDecisionReadOnly(store: HeadroomStore, meters: string[], localMeters: string[], localPreference: "fallback" | "prefer" | "never", policy: Awaited<ReturnType<typeof readPolicy>>, allowUnknown: boolean, owner: string, now: Date): CanDecision {
-  const blocked = meters.map((meter) => store.dispatchBlockForMeterReadOnly(meter, now) ?? store.dispatchBlockForPrincipal(meter.split(":")[0])).find(Boolean);
-  if (blocked) return { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-  const allMeters = [...new Set([...meters, ...localMeters])];
-  const rows = new Map(allMeters.map((meter) => [meter, store.latestPerWindow(meter)]));
-  const burn = store.burnRateFor([...rows.values()].flat(), now);
-  const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-  return canRouteWithLeases(meters, localMeters, enriched, localPreference, policy, allowUnknown, store.leasesReadOnly(undefined, true, now), owner, now);
 }
 
 /**
@@ -390,9 +363,8 @@ export async function cacheCan(action: string, allowUnknown: boolean, owner: str
       const decision: CanDecision = { allowed: false, meter: disabledMeter, state: "UNKNOWN", reason, meters: meters.map((meter) => ({ meter, state: "UNKNOWN", reason })) };
       return { source: "cache", daemon: "unresponsive", ...canResult(store, action, expectOverride, decision, [], false) };
     }
-    const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
     const now = new Date();
-    const decision = directCanDecisionReadOnly(store, meters, localMeters, routing.local_preference, policy, allowUnknown, owner, now);
+    const decision = decideCan(store, { meters, localMeters: localCapacityMeters(accounts), localPreference: routing.local_preference, policy, allowUnknown, owner, now });
     return { source: "cache", daemon: "unresponsive", ...canResult(store, action, expectOverride, decision) };
   } finally { store.close(); }
 }

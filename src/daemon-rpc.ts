@@ -1,10 +1,10 @@
+import { decideCan, localCapacityMeters } from "./can-decision.js";
 import { readPolicy, readRouting } from "./config.js";
 import { selectCurrentReadings } from "./current-readings.js";
 import { readDashboardStore } from "./dashboard-data.js";
 import type { PollResult } from "./collector.js";
-import { canRouteWithLeases, unknownMeterPrincipals, type CanDecision, type Policy } from "./policy.js";
+import { unknownMeterPrincipals, type CanDecision, type Policy } from "./policy.js";
 import { parseCreditExpiry } from "./credits.js";
-import { withPaceInfo } from "./pace.js";
 import { admitCanCost, fillFor, gateFor, planFor, rateLines, type GateOutcome, type RateLine } from "./orchestrator-reads.js";
 import { windowNeedMinutes, type GateNeed } from "./pacing.js";
 import { disabledPrincipalForMeter, disabledPrincipalReason, isAccountEnabled, isLocalAccount, type Account, type Observation } from "./types.js";
@@ -41,20 +41,6 @@ function parseResetWindows(value: unknown): Array<Pick<Observation, "meter_id" |
   });
 }
 
-/** Build a capacity decision from the current SQLite snapshot. The caller
- * may invoke this inside HeadroomStore.admitAndStartLeases, where its lease
- * reads and the following reservation are protected by one write lock. */
-function canDecision(store: HeadroomStore, meters: string[], accounts: Account[], localPreference: "fallback" | "prefer" | "never", policy: Policy, allowUnknown: boolean, owner: string, now: Date, includeOwnerReservations = false): CanDecision {
-  const blocked = meters.map((meter) => store.dispatchBlockForMeter(meter, now) ?? store.dispatchBlockForPrincipal(meter.split(":")[0])).find(Boolean);
-  if (blocked) return { allowed: false, meter: meters[0], state: "FREEZE", reason: blocked, meters: [{ meter: meters[0], state: "FREEZE", reason: blocked }] };
-  const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
-  const allMeters = [...new Set([...meters, ...localMeters])];
-  const rows = new Map(allMeters.map((meter) => [meter, store.latestPerWindow(meter)]));
-  const burn = store.burnRateFor([...rows.values()].flat(), now);
-  const enriched = new Map([...rows].map(([meter, list]) => [meter, withPaceInfo(list, burn, now)]));
-  return canRouteWithLeases(meters, localMeters, enriched, localPreference, policy, allowUnknown, store.leases(undefined, true, now), owner, now, includeOwnerReservations);
-}
-
 /** For a lease call the audit row also names the owner and meter, since
  * `caller` alone (the peer pid/argv[1] the client reports at every
  * request, see callerFrom) does not identify which lease was touched. */
@@ -86,7 +72,7 @@ function handleCan(params: RpcParams, ctx: DaemonRpcContext): RpcDispatchResult 
     await ctx.poll(undefined, false);
     const policy = await readPolicy();
     const now = new Date();
-    return ok(canDecision(ctx.store, meters, accounts, routing.local_preference, policy, params.allow_unknown === true, owner, now));
+    return ok(decideCan(ctx.store, { meters, localMeters: localCapacityMeters(accounts), localPreference: routing.local_preference, policy, allowUnknown: params.allow_unknown === true, owner, now }));
   })();
 }
 
@@ -117,7 +103,7 @@ function handleCanLease(params: RpcParams, ctx: DaemonRpcContext): RpcDispatchRe
     const policy = await readPolicy();
     const now = new Date();
     const admitted = ctx.store.admitAndStartLeases(() => {
-      const raw = canDecision(ctx.store, meters, accounts, routing.local_preference, policy, params.allow_unknown === true, owner, now, true);
+      const raw = decideCan(ctx.store, { meters, localMeters: localCapacityMeters(accounts), localPreference: routing.local_preference, policy, allowUnknown: params.allow_unknown === true, owner, now, includeOwnerReservations: true });
       const localMeters = accounts.filter(isLocalAccount).filter(isAccountEnabled).map((account) => `${account.name}:capacity`);
       return admitCanCost(ctx.store, raw, localMeters.includes(raw.meter) ? [raw.meter] : meters, policy, expected, now);
     }, owner, (admittedDecision) => {

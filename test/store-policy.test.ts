@@ -440,7 +440,6 @@ describe("SQLite observations and event detector", () => {
     const root = await mkdtemp(join(tmpdir(), "headroom-store-grant-lapsed-")); temporary.push(root);
     const store = await HeadroomStore.open(join(root, ".headroom"));
     try {
-      const window = { kind: "fixed" as const, minutes: 10_080, enforcement: "hard" as const };
       const lapseReason = "Keychain grant lapsed; Claude Code rewrote its credentials at 2026-09-03 20:05:00; run: headroom keychain grant --principal claude-main";
       const failing = (meter: string, reason: string, fetched_at: string) => observation({ principal_id: "claude-main", meter_id: meter, window: null, quantity: null, freshness: "failed", reason, fetched_at, observed_at: fetched_at });
       // The exact shape the adapter/collector produce on the poll that first

@@ -90,7 +90,7 @@ describe("parseUsageImportOptions", () => {
       { args: ["import", "--source", "s", "--principal", "p", "--path", "p", "--max-bytes", secret], description: "invalid numeric value canary" }
     ];
 
-    for (const { args, description } of cases) {
+    for (const { args } of cases) {
       let error: Error | undefined;
       try {
         parseUsageImportOptions(args);

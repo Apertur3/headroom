@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows
 
 - `headroom run` no longer dies on `EPERM ... headroom.db` inside an agent's sandbox after `gate` said yes. It still checks the quota, then launches without a booking and says so on stderr (`lease_id: null` and a notice with `--json`). A booking command that cannot work there now says the shell is sandboxed and that this is not a quota refusal, instead of a file error or "did not respond".
 - A busy daemon no longer makes `gate`, `plan`, `fill` and `lease list` (and their MCP tools) fail after 2 seconds: they answer from the stored readings. Booking commands wait up to 10 seconds.
+- A plain `headroom can` answers inside an agent's sandbox and beside a busy daemon too.
 - `headroom run` keeps a finished job's exit code when its booking cannot be released.
 - The burst check of even pacing refuses only a burst that would run the 5-hour window dry before its reset. Before, it compared the last ten minutes with the size of the one job being asked for, so small jobs were refused in nearly empty windows, with a "hold until" time that could already have passed.
 - A free reset where the vendor empties a window early but keeps its reset time (Claude, Antigravity) now sends a notification by default, with the time the capacity is lost, once a second reading confirms it, and shows in the `gate`, `plan` and `fill` notices. It was recorded but never announced.

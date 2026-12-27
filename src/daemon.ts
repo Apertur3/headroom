@@ -851,7 +851,7 @@ export class HeadroomDaemon {
       // enabled at all.
       if (this.timerFiringInFlight) await boundedWait([this.timerFiringInFlight], MAINTENANCE_TIMER_WAIT_TIMEOUT_MS);
       const now = Date.now();
-      const deadline = this.store.nextMaintenanceDeadline(new Date(now));
+      const deadline = this.store.nextMaintenanceDeadline();
       const untilDeadline = deadline ? deadline.getTime() - now : MAINTENANCE_MAX_DELAY_MS;
       delay = Math.min(MAINTENANCE_MAX_DELAY_MS, Math.max(MAINTENANCE_MIN_DELAY_MS, untilDeadline));
     } catch (error) {

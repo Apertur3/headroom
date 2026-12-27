@@ -513,7 +513,7 @@ describe("claimDaemonInterval", () => {
 describe("nextMaintenanceDeadline", () => {
   it("returns undefined with no pending timer and no live heartbeat", async () => {
     const { store } = await openStore("headroom-deadline-empty-");
-    try { expect(store.nextMaintenanceDeadline(new Date())).toBeUndefined(); } finally { store.close(); }
+    try { expect(store.nextMaintenanceDeadline()).toBeUndefined(); } finally { store.close(); }
   });
 
   it("picks the soonest pending timer's `at` over a later heartbeat lapse deadline", async () => {
@@ -524,7 +524,7 @@ describe("nextMaintenanceDeadline", () => {
       store.heartbeatBeat("orch-g", 5 * 60_000, undefined, now);
       const timerAt = new Date("2026-09-28T12:03:00.000Z");
       store.setTimer("orch-g", "wake", timerAt.toISOString(), "check", "notify", now);
-      expect(store.nextMaintenanceDeadline(now)).toEqual(timerAt);
+      expect(store.nextMaintenanceDeadline()).toEqual(timerAt);
     } finally { store.close(); }
   });
 
@@ -535,7 +535,7 @@ describe("nextMaintenanceDeadline", () => {
       // Lapses at 12:00:20 (2x a 10-second interval).
       store.heartbeatBeat("orch-h", 10_000, undefined, now);
       store.setTimer("orch-h", "wake", new Date("2026-09-28T13:00:00.000Z").toISOString(), "check", "notify", now);
-      expect(store.nextMaintenanceDeadline(now)).toEqual(new Date(now.getTime() + 20_000));
+      expect(store.nextMaintenanceDeadline()).toEqual(new Date(now.getTime() + 20_000));
     } finally { store.close(); }
   });
 
@@ -547,7 +547,7 @@ describe("nextMaintenanceDeadline", () => {
       store.checkHeartbeatLapses(now); // marks orch-i lapsed_since
       store.setTimer("orch-i", "wake", new Date(now.getTime() - 1_000).toISOString(), "check", "notify", now);
       store.clearTimer("orch-i", "wake");
-      expect(store.nextMaintenanceDeadline(now)).toBeUndefined();
+      expect(store.nextMaintenanceDeadline()).toBeUndefined();
     } finally { store.close(); }
   });
 });
