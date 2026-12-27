@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { homedir, hostname as machineHostname, release as osRelease, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { formatMeters } from "./cli.js";
+import { formatMeters } from "./status-view.js";
 import { readPolicy } from "./config.js";
 import { parseNotifyConfig, type NotifyConfig } from "./notify.js";
 import { parsePolicy, type Policy } from "./policy.js";

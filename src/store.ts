@@ -2192,7 +2192,7 @@ export class HeadroomStore {
    * a read-only, non-migrating connection (`openReadOnly()`) against a
    * database a pre-0.2.0 daemon wrote and nothing has migrated since --
    * queried by `heartbeats()`/`timers()` below so the cached-status path
-   * (mcp.ts's `cacheStatus`, cli.ts's `observe()`) reads that compatibility
+   * (mcp.ts's `cacheStatus`, commands/status.ts's `observe()`) reads that compatibility
    * gap as "none registered" instead of throwing "no such table". */
   private hasHeartbeatSchema(): boolean { return this.schemaVersion() >= HEARTBEATS_SCHEMA_VERSION; }
 

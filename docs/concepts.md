@@ -675,7 +675,7 @@ Every write or dispatch path -- `lease start`, `gate` (with or without `--plan`)
 `run` -- takes none of this: an unresponsive daemon there is reported as an error, exactly as before
 this fallback existed. Racing a write against the daemon's own connection is the one thing this
 project will not do to make a read more available; see requestDaemon's own doc comment in
-`src/cli.ts` for why.
+`src/commands/shared.ts` for why.
 
 A `--json` invocation that fails for any reason -- daemon unresponsive on a write path, a usage
 error, anything else `main()` throws -- always prints a `{"error": "<message>"}` object to stdout,

@@ -578,7 +578,7 @@ export function policyLockPath(home: string): string {
 }
 
 /** The one lock every `policy.toml` writer (`headroom policy set/clear` in
- * cli.ts, `notify configure`'s reread-compare-write in notify-configure.ts,
+ * commands/policy.ts, `notify configure`'s reread-compare-write in notify-configure.ts,
  * and config seeding's exclusive create in config.ts) takes before touching
  * the file, so no two of them can ever interleave a read and a write across
  * each other, or a write across another's exclusive create. */

@@ -170,7 +170,7 @@ export function serveMcp(): void {
 type DirectResult = Record<string, unknown>;
 
 /** `quota_status`'s additive `heartbeats`/`due_timers` fields (see
- * src/cli.ts's own `observe()`, which this mirrors): every registered
+ * src/commands/status.ts's own `observe()`, which this mirrors): every registered
  * heartbeat, and every pending timer already at or past its own `at`. Both
  * `store.heartbeats()` and `store.timers()` are plain reads, so this is safe
  * to call on a read-only-opened store (the cache path) as well as a normal
@@ -225,7 +225,7 @@ export async function directStatus(dependencies: DirectStatusDependencies = {}):
     if (now - backoff.lastPollAt < policy.poll_interval_minutes * 60_000) {
       return { source: "direct", ...(await statusReadings(store, policy.staleness_minutes, requestedAt)), failures: [], plan_downgraded: store.planDowngrades()[0] ?? null, ...heartbeatFields(store, requestedAt) };
     }
-    // Same gating as the CLI's no-daemon fallback (src/cli.ts observe()):
+    // Same gating as the CLI's no-daemon fallback (src/commands/status.ts observe()):
     // without this, an MCP client polling directly (no daemon running) would
     // spawn the Claude probe on every call regardless of a keychain_grants
     // marker, popping a fresh dialog instead of respecting it.
@@ -680,7 +680,7 @@ async function cacheResult(method: string, arguments_: Record<string, unknown>):
  * `heartbeats` and `timer_list` are additive RPCs a pre-0.2.0 daemon has
  * never heard of: it answers both with a plain JSON-RPC `-32601 Method not
  * found`, which is decoded here as "none registered" (an empty array) --
- * the same convention src/cli.ts's own `unwrapAdditiveRpc` applies to the
+ * the same convention src/commands/shared.ts's own `unwrapAdditiveRpc` applies to the
  * identical compatibility gap on the CLI's `status` path. Any OTHER error
  * reply (a genuine handler failure, most commonly `-32000`, or any
  * non-array success value) still throws, exactly like the primary-method
@@ -710,7 +710,7 @@ async function daemonCall(method: string, params: Record<string, unknown>): Prom
  * without a lease (see handleMcp's own `cacheEligible` check -- `lease: true`
  * never reaches this function). Retries the health check once before
  * reporting the daemon unresponsive, exactly like the CLI's
- * `requestDaemonReadThrough` (src/cli.ts) -- a poll's own synchronous write
+ * `requestDaemonReadThrough` (src/commands/shared.ts) -- a poll's own synchronous write
  * (store.ts's `insertPoll`) can occasionally still run past a single 2s
  * budget under host load, and a second attempt often lands once it has
  * finished.
@@ -854,7 +854,7 @@ export async function handleMcp(line: string, call = daemonCall, fallback = dire
     // dropped connection as "unresponsive", never a domain-level `error`
     // reply, as "not available". Without this check that envelope would be
     // treated as ordinary tool data and wrapped inside a successful
-    // tools/call reply (see src/cli.ts's own unwrapRpc for the equivalent
+    // tools/call reply (see src/commands/shared.ts's own unwrapRpc for the equivalent
     // direct-CLI guard). Throwing here instead routes it through the same
     // catch below that already turns every other failure into a proper MCP
     // tool error.
@@ -883,7 +883,7 @@ export async function handleMcp(line: string, call = daemonCall, fallback = dire
       // above), read here from the daemon instead of a local store. An older
       // daemon that has never heard of these two additive RPCs answers
       // -32601 Method not found, decoded as "none" -- never a crash -- by
-      // decodeAdditiveRpcReply, same convention as src/cli.ts's own
+      // decodeAdditiveRpcReply, same convention as src/commands/shared.ts's own
       // unwrapAdditiveRpc. Any OTHER error (a genuine handler failure, most
       // commonly -32000) still propagates as a real MCP tool error instead
       // of being silently swallowed to "no heartbeats/timers registered".

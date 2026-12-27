@@ -503,7 +503,7 @@ export async function mcpRegistrationCheck(accounts: Account[]): Promise<DoctorC
  * store (homeCheck(), the very first step of doctorChecks()) runs one-time
  * schema migrations that themselves write a summary line to the log, so the
  * file exists after doctor's own first run even though no daemon has ever
- * started. Only cli.ts's daemon() writes the literal "daemon started" line,
+ * started. Only commands/service.ts's daemon() writes the literal "daemon started" line,
  * so its absence is what actually means "never started".
  */
 export async function isFreshInstall(checks: DoctorCheck[], home = headroomHome()): Promise<boolean> {

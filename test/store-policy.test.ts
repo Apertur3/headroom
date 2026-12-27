@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { canConsume, canRouteWithLeases, defaultPolicy, freshnessGate, paceDecision, paceState, unknownMeterPrincipals } from "../src/policy.js";
 import { withEffectiveFreshness } from "../src/pace.js";
 import { HeadroomStore } from "../src/store.js";
-import { endedLeaseMessage, formatMeters, printEventsOutput, thresholdReport } from "../src/cli.js";
+import { endedLeaseMessage } from "../src/commands/lease.js";
+import { formatMeters } from "../src/status-view.js";
+import { printEventsOutput } from "../src/commands/events.js";
+import { thresholdReport } from "../src/commands/status.js";
 import { IDLE_WINDOW_REASON, idleContradictionReason } from "../src/engine/observation.js";
 import type { Observation } from "../src/types.js";
 

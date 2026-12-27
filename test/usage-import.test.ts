@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, writeFile, chmod, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { main, COMMAND_HELP } from "../src/cli.js";
+import { main } from "../src/cli.js";
+import { COMMAND_HELP } from "../src/commands/help.js";
 import { captureOutput, useTemporary, withHeadroomHome } from "./helpers/common.js";
 
 const temporary = useTemporary();

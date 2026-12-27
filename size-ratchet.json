@@ -1,11 +1,10 @@
 {
   "src/browser-report.ts": 1824,
-  "src/cli.ts": 1918,
   "src/daemon.ts": 1286,
   "src/notify.ts": 1204,
   "src/store.ts": 2849,
   "src/usage-store.ts": 1205,
   "test/dashboard.test.ts": 1043,
   "test/heartbeat.test.ts": 1319,
-  "test/store-policy.test.ts": 1211
+  "test/store-policy.test.ts": 1214
 }

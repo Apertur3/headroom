@@ -2,7 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NO_ACCOUNTS_MESSAGE, runCli } from "../src/cli.js";
+import { NO_ACCOUNTS_MESSAGE } from "../src/commands/shared.js";
+import { runCli } from "../src/cli.js";
 import { AccountsMissingError, readAccounts } from "../src/registry.js";
 
 vi.mock("../src/engine/native/run.js", async (original) => ({

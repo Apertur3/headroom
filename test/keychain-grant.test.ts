@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLAUDE_GRANT_LAPSED_PREFIX, claudeGrantNeededReason, claudeLoggedOutFix, claudeLoggedOutReason, isClaudeProbeDenialReason } from "../src/adapters/claude.js";
 import { pollAccounts } from "../src/collector.js";
-import { isMainModule as cliIsMainModule } from "../src/cli.js";
+import { isMainModule as cliIsMainModule } from "../src/main-module.js";
 import { doctorChecks, homeCheck, keychainGrantCheck } from "../src/doctor.js";
 import { credentialPath } from "../src/paths.js";
 import { HeadroomStore } from "../src/store.js";
